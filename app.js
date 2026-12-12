@@ -648,3 +648,386 @@ window.addEventListener("DOMContentLoaded", () => {
   initChrome(); initQuizzes(); initTeddy(); initBPE(); initSampling(); initMask(); initCE(); initMLM(); initChin(); initPacking(); initRope(); initTemplate(); initLoRA(); initBT(); initKL(); initPPO(); initDPO(); initGRPO(); initHack(); initMethods(); initPrompt(); initPrune(); initLoraMerge(); initPeftCalc(); initMt0(); initPassK(); initLenBias(); initOPD();
 });
 window.addEventListener("load", renderMath);
+
+/* ================= Systems + inference + reasoning widgets (CME295 L5, CS224N L12–13, Modular handbook) ================= */
+const cv = c => { const x = c.getContext("2d"); x.clearRect(0, 0, c.width, c.height); return x; };
+const ink = () => cssv("--ink") || "#222", mut = () => cssv("--muted") || "#666", line = () => cssv("--line") || "#ddd";
+const radio = (w, sel, cb) => { const bs = $$(sel, w); bs.forEach(b => b.onclick = () => { bs.forEach(x => x.classList.toggle("on", x === b)); cb(b); }); };
+const hbar = (frac, col, wpx = 300) => `<span style="display:inline-block;height:12px;border-radius:3px;vertical-align:middle;background:${col};width:${Math.max(1, Math.min(1, frac) * wpx)}px"></span>`;
+
+/* ---------- memory per GPU (training vs inference, ZeRO) ---------- */
+function initMem() {
+  const w = $("#w-mem"); if (!w) return;
+  let z = "0";
+  const upd = () => {
+    const P = +$(".p", w).value * 1e9, G = +$(".g", w).value, H = +$(".hbm", w).value;
+    $(".pv", w).textContent = (+$(".p", w).value).toString(); $(".gv", w).textContent = G;
+    let parts;
+    if (z === "inf") parts = [["weights (BF16)", 2 * P / G]];
+    else {
+      const sh = { "0": [1, 1, 1], "1": [1, 1, G], "2": [1, G, G], "3": [G, G, G] }[z];
+      parts = [["weights (BF16)", 2 * P / sh[0]], ["gradients (BF16)", 2 * P / sh[1]], ["Adam m, v + FP32 master", 12 * P / sh[2]]];
+    }
+    const tot = parts.reduce((a, b) => a + b[1], 0) / 1e9;
+    const cols = ["#2563eb", "#d97706", "#7c3aed"];
+    $(".bars", w).innerHTML = parts.map(([n, b], i) => `<div style="font-family:var(--mono);font-size:13px"><span style="display:inline-block;width:210px">${n}</span>${hbar(b / 1e9 / Math.max(H, tot), cols[i], 380)} ${(b / 1e9).toFixed(1)} GB</div>`).join("") +
+      `<div style="font-family:var(--mono);font-size:13px;margin-top:4px"><span style="display:inline-block;width:210px"><b>total vs ${H} GB</b></span>${hbar(Math.min(tot, H) / Math.max(H, tot), tot > H ? "#d64545" : "#2e9a52", 380)} ${tot.toFixed(1)} GB</div>`;
+    const name = { inf: "Inference: each GPU holds 1/" + G + " of the BF16 weights (tensor parallel)", "0": "Plain data parallel: every GPU holds everything", "1": "ZeRO-1: optimizer state sharded", "2": "ZeRO-2: optimizer state + gradients sharded", "3": "ZeRO-3/FSDP: everything sharded" }[z];
+    $(".out", w).textContent = `${name}\nPer GPU: ${tot.toFixed(1)} GB of ${H} GB → ${tot <= H ? "fits ✓ (activations and KV cache still need room)" : "does NOT fit ✗"}` +
+      (z !== "inf" ? `\nWhole job: ${(16 * P / 1e9).toFixed(0)} GB of training state = 16 bytes × ${(P / 1e9).toFixed(1)}B params` : "");
+  };
+  [".p", ".g", ".hbm"].forEach(s => $(s, w).oninput = upd);
+  radio(w, "button[data-z]", b => { z = b.dataset.z; upd(); }); upd();
+}
+
+/* ---------- online softmax stepper ---------- */
+function initOnline() {
+  const w = $("#w-online"); if (!w) return;
+  let s, v, t;
+  const fresh = () => { s = Array.from({ length: 6 }, () => +(Math.random() * 16 - 2).toFixed(1)); s[3] = +(10 + Math.random() * 4).toFixed(1); v = Array.from({ length: 6 }, () => +(Math.random() * 10 - 5).toFixed(1)); t = 0; };
+  const draw = () => {
+    let m = -Infinity, N = 0, Dn = 0; const rows = [];
+    for (let i = 0; i < t; i++) {
+      const mn = Math.max(m, s[i]), a = m === -Infinity ? 0 : Math.exp(m - mn), e = Math.exp(s[i] - mn);
+      N = a * N + e * v[i]; Dn = a * Dn + e; rows.push([i + 1, s[i], v[i], mn, a, e, N, Dn]); m = mn;
+    }
+    const ex = s.map(x => Math.exp(x - Math.max(...s))), Z = ex.reduce((a, b) => a + b, 0), exact = ex.reduce((a, e, i) => a + e / Z * v[i], 0);
+    $(".tbl", w).innerHTML = `<table style="font-family:var(--mono);font-size:13px"><tr><th>t</th><th>s_t</th><th>v_t</th><th>m_t (max so far)</th><th>α = e^(m_old−m_t)</th><th>e^(s_t−m_t)</th><th>N_t</th><th>D_t</th></tr>` +
+      s.map((x, i) => i < t ? `<tr><td>${rows[i][0]}</td><td>${x}</td><td>${v[i]}</td><td>${rows[i][3]}</td><td>${rows[i][4] === 0 ? "—" : rows[i][4].toPrecision(3)}</td><td>${rows[i][5].toPrecision(3)}</td><td>${rows[i][6].toPrecision(4)}</td><td>${rows[i][7].toPrecision(4)}</td></tr>`
+        : `<tr style="opacity:.35"><td>${i + 1}</td><td>${x}</td><td>${v[i]}</td><td colspan="5">not loaded yet</td></tr>`).join("") + "</table>";
+    const naiveMax = Math.max(...s.map(x => Math.exp(x)));
+    $(".out", w).textContent = t === 0 ? `Press "Next key". Note e^(max s) = ${naiveMax.toExponential(2)}: in FP16 (max ≈ 65,504) the naive sum would overflow.` :
+      `After ${t} key(s): output so far N/D = ${(N / Dn).toFixed(4)}` + (t === s.length ? `\nExact softmax(s)·v over the full row = ${exact.toFixed(4)}  → identical (FlashAttention is exact).\nEvery exponential stayed ≤ 1, so nothing overflowed.` : `\nWhen a new maximum arrives, α < 1 shrinks the old sums onto the new scale.`);
+  };
+  $(".step", w).onclick = () => { if (t < 6) t++; draw(); };
+  $(".all", w).onclick = () => { t = 6; draw(); };
+  $(".reset", w).onclick = () => { t = 0; draw(); };
+  $(".rnd", w).onclick = () => { fresh(); draw(); };
+  fresh(); draw();
+}
+
+/* ---------- pipeline bubble ---------- */
+function initPipe() {
+  const w = $("#w-pipe"); if (!w) return;
+  const upd = () => {
+    const p = +$(".ps", w).value, m = +$(".ms", w).value; $(".psv", w).textContent = p; $(".msv", w).textContent = m;
+    const T = 2 * (m + p - 1), cell = Math.max(10, Math.min(26, Math.floor(700 / T)));
+    let h = `<div style="display:inline-grid;grid-template-columns:70px repeat(${T},${cell}px);gap:2px;font-family:var(--mono);font-size:10px;margin-top:6px">`;
+    for (let d = p - 1; d >= 0; d--) {
+      h += `<div style="font-size:12px">GPU ${d}</div>`;
+      for (let k = 0; k < T; k++) {
+        let lab = "", bg = "var(--soft)";
+        const f = k - d; if (f >= 0 && f < m) { lab = "F" + (f + 1); bg = "#93c5fd"; }
+        const b = k - (m + p - 1) - (p - 1 - d); if (b >= 0 && b < m) { lab = "B" + (b + 1); bg = "#fdba74"; }
+        h += `<div style="height:22px;background:${bg};border-radius:3px;display:flex;align-items:center;justify-content:center;color:#123">${cell >= 20 ? lab : ""}</div>`;
+      }
+    }
+    $(".grid", w).innerHTML = h + "</div>";
+    const bub = (p - 1) / (m + p - 1);
+    $(".out", w).textContent = `Grey cells = idle (the bubble). Idle fraction = (p−1)/(m+p−1) = ${p - 1}/${m + p - 1} = ${(100 * bub).toFixed(0)}%.\n` +
+      (m < p ? "Fewer micro-batches than stages: most GPUs spend most of the time waiting." : m >= 4 * p ? "Many micro-batches: the bubble is small, at the cost of smaller per-GPU batches." : "Add micro-batches to shrink the bubble.");
+  };
+  [".ps", ".ms"].forEach(s => $(s, w).oninput = upd); upd();
+}
+
+/* ---------- RoPE relative position ---------- */
+function initRopeRel() {
+  const w = $("#w-roperel"); if (!w) return;
+  const d = 8, b = 10000; const q = [0.9, -0.3, 0.5, 0.8, -0.6, 0.2, 0.4, -0.7], k = [0.4, 0.7, -0.2, 0.9, 0.3, -0.5, 0.6, 0.1];
+  const rot = (x, m) => { const y = x.slice(); for (let i = 0; i < d / 2; i++) { const th = m * Math.pow(b, -2 * i / d), c = Math.cos(th), s = Math.sin(th); y[2 * i] = c * x[2 * i] - s * x[2 * i + 1]; y[2 * i + 1] = s * x[2 * i] + c * x[2 * i + 1]; } return y; };
+  const dot = (a, c) => a.reduce((s, x, i) => s + x * c[i], 0), nrm = a => Math.sqrt(dot(a, a));
+  const upd = () => {
+    const m = +$(".m", w).value, dl = +$(".dlt", w).value, sh = +$(".sh", w).value;
+    $(".mv", w).textContent = m; $(".dv", w).textContent = dl; $(".shv", w).textContent = sh;
+    const m1 = m + sh, n1 = m + dl + sh, n0 = m + dl;
+    const sA = dot(rot(q, m), rot(k, Math.max(0, n0))), sB = dot(rot(q, m1), rot(k, Math.max(0, n1)));
+    const add = (x, p) => x.map((v, i) => v + (i % 2 ? Math.cos(p / Math.pow(b, (i - 1) / d)) : Math.sin(p / Math.pow(b, i / d))));
+    const aA = dot(add(q, m), add(k, n0)), aB = dot(add(q, m1), add(k, n1));
+    $(".out", w).textContent = `Query at m = ${m}, key at n = ${n0}   →  RoPE score q̃·k̃ = ${sA.toFixed(5)}\n` +
+      `Shift both by ${sh}: m = ${m1}, n = ${n1}  →  RoPE score = ${sB.toFixed(5)}   ${Math.abs(sA - sB) < 1e-9 ? "✓ identical: only n − m matters" : ""}\n` +
+      `Additive sinusoidal (for contrast): ${aA.toFixed(4)} vs ${aB.toFixed(4)}   ${Math.abs(aA - aB) > 1e-6 ? "✗ changes with absolute position" : ""}\n` +
+      `|q| = ${nrm(q).toFixed(4)}, |R q| = ${nrm(rot(q, m1)).toFixed(4)}  (rotation preserves the norm)`;
+  };
+  [".m", ".dlt", ".sh"].forEach(s => $(s, w).oninput = upd); upd();
+}
+
+/* ---------- GAE ---------- */
+function initGAE() {
+  const w = $("#w-gae"); if (!w) return;
+  const V = [0.2, 0.3, 0.5, 0.6, 0.8], toks = ["The", "answer", "is", "3", "boxes"];
+  $(".vals", w).innerHTML = toks.map((t, i) => `<label style="display:inline-block;margin:4px 10px 4px 0">V(“${t}”) <input type="range" min="-1" max="1" step="0.05" value="${V[i]}" data-i="${i}" style="width:110px"> <b class="vv${i}"></b></label>`).join("");
+  const upd = () => {
+    $$(".vals input", w).forEach(x => V[+x.dataset.i] = +x.value);
+    const R = +$(".R", w).value, g = +$(".ga", w).value, l = +$(".la", w).value; $(".Rv", w).textContent = R; $(".gav", w).textContent = g; $(".lav", w).textContent = l;
+    V.forEach((x, i) => $(".vv" + i, w).textContent = x.toFixed(2));
+    const T = 5, r = [0, 0, 0, 0, R], d = r.map((x, t) => x + g * (t + 1 < T ? V[t + 1] : 0) - V[t]);
+    const A = Array(T).fill(0); let acc = 0; for (let t = T - 1; t >= 0; t--) { acc = d[t] + g * l * acc; A[t] = acc; }
+    $(".out", w).innerHTML = "";
+    $(".out", w).textContent = `token     V(s_t)   δ_t = r_t + γV(s_t+1) − V(s_t)    Â_t (GAE)\n` + toks.map((t, i) => `${t.padEnd(8)}  ${V[i].toFixed(2).padStart(5)}    ${d[i].toFixed(3).padStart(7)}                       ${A[i].toFixed(3).padStart(7)}`).join("\n") +
+      `\n\nλ = 0: Â_t = δ_t (each token judged only by the critic's change of mind, low variance, biased).\nλ = 1, γ = 1: Â_t = R − V(s_t) for every token (Monte-Carlo, unbiased, noisy).\nGRPO skips all this: every token gets the same group-normalised advantage.`;
+  };
+  $$("input", w).forEach(x => x.oninput = upd); upd();
+}
+
+/* ---------- sync vs async RL ---------- */
+function initAsync() {
+  const w = $("#w-async"); if (!w) return;
+  const upd = () => {
+    const g = +$(".gt", w).value, t = +$(".tt", w).value; $(".gtv", w).textContent = g; $(".ttv", w).textContent = t;
+    const H = 30, sc = 22;
+    const lane = (name, segs) => `<div style="display:flex;align-items:center;gap:6px;margin:3px 0;font-family:var(--mono);font-size:12px"><span style="width:150px">${name}</span><div style="position:relative;height:20px;width:${H * sc}px;background:var(--soft);border-radius:4px">` +
+      segs.filter(s => s[0] < H).map(([a, len, c, lab]) => `<div style="position:absolute;left:${a * sc}px;width:${Math.min(len, H - a) * sc - 2}px;top:0;bottom:0;background:${c};border-radius:3px;color:#123;font-size:10px;overflow:hidden;padding-left:2px">${lab}</div>`).join("") + "</div></div>";
+    const sg = [], st = []; let x = 0, k = 1; while (x < H) { sg.push([x, g, "#93c5fd", "gen " + k]); st.push([x + g, t, "#fdba74", "train " + k]); x += g + t; k++; }
+    const ag = [], at = []; const per = Math.max(g, t); for (let i = 0; i * per < H; i++) { ag.push([i * per, g, "#93c5fd", "gen " + (i + 1)]); at.push([(i + 1) * per, t, "#fdba74", "train " + (i + 1)]); }
+    $(".lanes", w).innerHTML = "<div class='small'>Synchronous (one GPU pool alternates)</div>" + lane("generation GPUs", sg) + lane("training GPUs", st) +
+      "<div class='small' style='margin-top:6px'>Asynchronous (generate batch k+1 while training on batch k)</div>" + lane("generation GPUs", ag) + lane("training GPUs", at);
+    const syncU = 0.5, asyncU = (g + t) / (2 * per);
+    $(".out", w).textContent = `Sync: a batch every ${g + t} units; each pool busy ${(100 * syncU).toFixed(0)}% of the time; rollouts perfectly on-policy.\n` +
+      `Async: a batch every ${per} units (${((g + t) / per).toFixed(2)}× throughput); pools busy ${(100 * asyncU).toFixed(0)}%; rollouts are 1 policy update stale → importance ratios + clipping needed.`;
+  };
+  [".gt", ".tt"].forEach(s => $(s, w).oninput = upd); upd();
+}
+
+/* ---------- test-time compute: oracle vs majority vs best-of-N ---------- */
+function initTTC() {
+  const w = $("#w-ttc"); if (!w) return;
+  const c = $("canvas", w);
+  const sim = (p, W, va, N, trials = 2500) => {
+    let maj = 0, bon = 0; let seed = 12345; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let t = 0; t < trials; t++) {
+      const cnt = new Array(W + 1).fill(0); let best = -1, bestCorrect = false;
+      for (let i = 0; i < N; i++) {
+        const ok = rnd() < p; const a = ok ? 0 : 1 + Math.floor(rnd() * W); cnt[a]++;
+        const sc = (ok ? (rnd() < va ? 1 : 0) : (rnd() < va ? 0 : 1)) + rnd() * 0.5;
+        if (sc > best) { best = sc; bestCorrect = ok; }
+      }
+      const mx = Math.max(...cnt); const winners = cnt.map((x, i) => x === mx ? i : -1).filter(i => i >= 0);
+      if (winners.includes(0)) maj += 1 / winners.length; if (bestCorrect) bon++;
+    }
+    return [maj / trials, bon / trials];
+  };
+  const draw = () => {
+    const p = +$(".p", w).value, W = +$(".w", w).value, va = +$(".va", w).value;
+    $(".pv", w).textContent = p.toFixed(2); $(".wv", w).textContent = W; $(".vav", w).textContent = va.toFixed(2);
+    const Ns = [1, 2, 4, 8, 16, 32, 64], res = Ns.map(N => [1 - Math.pow(1 - p, N), ...sim(p, W, va, N)]);
+    const x = cv(c), L = 50, B = 30, Wd = c.width - L - 150, Ht = c.height - B - 15;
+    x.strokeStyle = line(); x.fillStyle = mut(); x.font = "12px sans-serif";
+    for (let i = 0; i <= 4; i++) { const y = 15 + Ht * (1 - i / 4); x.beginPath(); x.moveTo(L, y); x.lineTo(L + Wd, y); x.stroke(); x.fillText((i * 25) + "%", 12, y + 4); }
+    Ns.forEach((N, i) => x.fillText("N=" + N, L + Wd * i / (Ns.length - 1) - 14, c.height - 10));
+    const ser = [["oracle (pass@N)", "#9ca3af"], ["majority vote", "#2563eb"], ["best-of-N, verifier", "#d97706"]];
+    ser.forEach(([n, col], s) => {
+      x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath();
+      res.forEach((r, i) => { const px = L + Wd * i / (Ns.length - 1), py = 15 + Ht * (1 - r[s]); i ? x.lineTo(px, py) : x.moveTo(px, py); }); x.stroke();
+      x.fillStyle = col; x.fillRect(L + Wd + 14, 20 + s * 20, 12, 12); x.fillStyle = ink(); x.fillText(n, L + Wd + 30, 30 + s * 20);
+    }); x.lineWidth = 1;
+    const r64 = res[res.length - 1];
+    $(".out", w).textContent = `p = ${p.toFixed(2)} per sample, wrong answers spread over ${W} distinct values, verifier right ${(100 * va).toFixed(0)}% of the time.\n` +
+      `N = 64 → oracle ${(100 * r64[0]).toFixed(1)}%, majority vote ${(100 * r64[1]).toFixed(1)}%, best-of-N ${(100 * r64[2]).toFixed(1)}%.\n` +
+      (p * (W + 1) < 1 && W > 1 ? "Majority vote can still win with p < 50%, as long as the right answer is the most common one." : "") +
+      (p < 1 / (W + 1) ? "\nHere a single wrong answer is more common than the right one, so voting gets worse with N." : "");
+  };
+  [".p", ".w", ".va"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- forward vs reverse KL ---------- */
+function initFKL() {
+  const w = $("#w-fkl"); if (!w) return;
+  const c = $("canvas", w); const xs = []; for (let x = -12; x <= 12; x += 0.05) xs.push(x);
+  const g = (x, m, s) => Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI));
+  const P = gap => xs.map(x => 0.5 * g(x, -gap / 2, 0.8) + 0.5 * g(x, gap / 2, 0.8));
+  const kl = (a, b) => a.reduce((s, ai, i) => s + (ai > 1e-12 ? ai * Math.log(ai / Math.max(b[i], 1e-300)) * 0.05 : 0), 0);
+  const draw = () => {
+    const mu = +$(".mu", w).value, sd = +$(".sd", w).value, gap = +$(".gap", w).value;
+    $(".muv", w).textContent = mu.toFixed(2); $(".sdv", w).textContent = sd.toFixed(2); $(".gapv", w).textContent = gap.toFixed(1);
+    const p = P(gap), q = xs.map(x => g(x, mu, sd));
+    const x = cv(c), H = c.height - 25, mx = Math.max(...p, ...q) * 1.1;
+    const X = v => (v + 12) / 24 * c.width, Y = v => H - v / mx * (H - 10);
+    const curve = (arr, col, fill) => { x.beginPath(); arr.forEach((v, i) => i ? x.lineTo(X(xs[i]), Y(v)) : x.moveTo(X(xs[i]), Y(v))); if (fill) { x.lineTo(X(12), H); x.lineTo(X(-12), H); x.fillStyle = fill; x.fill(); } else { x.strokeStyle = col; x.lineWidth = 2.5; x.stroke(); x.lineWidth = 1; } };
+    curve(p, null, "rgba(37,99,235,.25)"); curve(p, "#2563eb"); curve(q, "#db2777");
+    x.fillStyle = ink(); x.font = "12px sans-serif"; x.fillText("teacher P (two modes)", 10, 16); x.fillStyle = "#db2777"; x.fillText("student Q (one Gaussian)", 10, 32);
+    $(".out", w).textContent = `forward KL(P‖Q) = ${kl(p, q).toFixed(3)}   (mass-covering: punishes Q≈0 where P>0)\nreverse KL(Q‖P) = ${kl(q, p).toFixed(3)}   (mode-seeking: punishes Q>0 where P≈0)`;
+  };
+  const fit = rev => {
+    const gap = +$(".gap", w).value, p = P(gap); let best = [1e9, 0, 1];
+    for (let m = -6; m <= 6; m += 0.1) for (let s = 0.3; s <= 5; s += 0.05) { const q = xs.map(x => g(x, m, s)); const v = rev ? kl(q, p) : kl(p, q); if (v < best[0]) best = [v, m, s]; }
+    if (rev && Math.abs(best[1]) < 0.2) { /* symmetric case: pick a mode */ }
+    $(".mu", w).value = best[1].toFixed(2); $(".sd", w).value = best[2].toFixed(2); draw();
+    $(".out", w).textContent += rev ? "\n→ Reverse KL picked ONE peak and fits it tightly: sharp, confident, but ignores the other mode." : "\n→ Forward KL spreads over BOTH peaks, even putting mass in the empty valley between them.";
+  };
+  $(".ffit", w).onclick = () => fit(false); $(".rfit", w).onclick = () => { $(".mu", w).value = 2; fit(true); };
+  [".mu", ".sd", ".gap"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- decoding lab ---------- */
+function initDecode() {
+  const w = $("#w-decode"); if (!w) return;
+  const D = {
+    peaked: { t: ["Paris", "a", "the", "located", "known", "one", "Lyon", "France", "home", "not", "banana", "purple"], z: [6, 2.6, 2.3, 2, 1.8, 1.2, 0.9, 0.8, 0.6, 0.4, -1, -1.5] },
+    flat: { t: ["pizza", "sushi", "pasta", "tacos", "curry", "ramen", "chocolate", "rice", "soup", "salad", "cheese", "bread"], z: [2.2, 2.1, 2.0, 1.95, 1.9, 1.85, 1.8, 1.6, 1.5, 1.4, 1.3, 1.2] }
+  };
+  let cur = "peaked";
+  const probs = () => {
+    const d = D[cur], T = +$(".t", w).value, K = +$(".k", w).value, Pp = +$(".pp", w).value;
+    const e = d.z.map(z => Math.exp(z / T)), Z = e.reduce((a, b) => a + b, 0), p = e.map(x => x / Z);
+    const idx = p.map((x, i) => i).sort((a, b) => p[b] - p[a]); const keep = new Set(); let cum = 0;
+    for (let r = 0; r < idx.length; r++) { if (r >= K) break; keep.add(idx[r]); cum += p[idx[r]]; if (cum >= Pp) break; }
+    const kz = [...keep].reduce((a, i) => a + p[i], 0); return { d, p, keep, q: p.map((x, i) => keep.has(i) ? x / kz : 0), idx };
+  };
+  const draw = () => {
+    $(".tv", w).textContent = (+$(".t", w).value).toFixed(2); $(".kv", w).textContent = $(".k", w).value; $(".ppv", w).textContent = (+$(".pp", w).value).toFixed(2);
+    const { d, p, keep, q, idx } = probs();
+    $(".bars", w).innerHTML = idx.map(i => `<div style="font-family:var(--mono);font-size:13px;opacity:${keep.has(i) ? 1 : .35}"><span style="display:inline-block;width:92px">${d.t[i]}</span>${hbar(p[i], keep.has(i) ? "#2563eb" : "#9ca3af", 300)} ${(100 * p[i]).toFixed(1)}% ${keep.has(i) ? "→ " + (100 * q[i]).toFixed(1) + "%" : "cut"}</div>`).join("");
+    $(".out", w).textContent = `${keep.size} token(s) survive. Bars: probability after temperature; arrow: renormalised probability actually sampled from.`;
+  };
+  const sample = () => { const { d, q } = probs(); let r = Math.random(), i = 0; while (i < q.length - 1 && (r -= q[i]) > 0) i++; return d.t[i]; };
+  $(".samp", w).onclick = () => { const out = Array.from({ length: 20 }, sample); const u = new Set(out).size; $(".out", w).textContent = out.join(", ") + `\n${u} distinct tokens out of 20.`; };
+  $(".greedy", w).onclick = () => { const { d, p } = probs(); $(".out", w).textContent = `Greedy always picks “${d.t[p.indexOf(Math.max(...p))]}”: deterministic, zero diversity (temperature, top-k and top-p don't matter).`; };
+  [".t", ".k", ".pp"].forEach(s => $(s, w).oninput = draw);
+  radio(w, "button[data-d]", b => { cur = b.dataset.d; draw(); }); draw();
+}
+
+/* ---------- latency metrics playground ---------- */
+function initMetrics() {
+  const w = $("#w-metrics"); if (!w) return;
+  const S = {
+    mixed: [[80, 2200, 220], [150, 1800, 190], [420, 2600, 230], [95, 1300, 160], [120, 2900, 290], [60, 3400, 410]],
+    tail: [[70, 1500, 200], [75, 1520, 200], [72, 1490, 200], [68, 1510, 200], [80, 1600, 200], [2400, 9000, 200]],
+    stream: [[110, 6100, 1200], [130, 5200, 1000], [90, 900, 150], [160, 7400, 1400], [100, 1200, 200], [140, 3300, 600]]
+  };
+  let rows;
+  const pct = (a, q) => { const s = a.slice().sort((x, y) => x - y); const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i); return s[lo] + (s[hi] - s[lo]) * (i - lo); };
+  const calc = () => {
+    const s1 = +$(".slo1", w).value, s2 = +$(".slo2", w).value;
+    const tp = rows.map(([a, e, n]) => (e - a) / (n - 1));
+    $$(".tbl tr[data-i]", w).forEach((tr, i) => { const ok = rows[i][0] <= s1 && rows[i][1] <= s2; tr.querySelector(".tp").textContent = tp[i].toFixed(2); tr.querySelector(".ok").textContent = ok ? "✓" : "✗"; tr.querySelector(".ok").style.color = ok ? "#2e9a52" : "#d64545"; });
+    const avgTPOT = tp.reduce((a, b) => a + b, 0) / tp.length;
+    const avgITL = rows.reduce((a, [t, e]) => a + (e - t), 0) / rows.reduce((a, r) => a + r[2] - 1, 0);
+    const ttft = rows.map(r => r[0]), good = rows.filter(r => r[0] <= s1 && r[1] <= s2).length;
+    const totTok = rows.reduce((a, r) => a + r[2], 0), span = Math.max(...rows.map(r => r[1])) / 1000;
+    $(".out", w).textContent = `Average TPOT (request-weighted) = ${avgTPOT.toFixed(2)} ms/token\nAverage ITL (token-weighted)    = ${avgITL.toFixed(2)} ms/token  ← long responses weigh more\n` +
+      `TTFT: mean ${(ttft.reduce((a, b) => a + b, 0) / ttft.length).toFixed(0)} ms · median ${pct(ttft, .5).toFixed(0)} ms · P99 ${pct(ttft, .99).toFixed(0)} ms\n` +
+      `Throughput if all ran concurrently: ${(rows.length / span).toFixed(2)} req/s, ${(totTok / span).toFixed(0)} output tok/s\n` +
+      `Goodput: ${good}/${rows.length} requests meet TTFT ≤ ${s1} ms and E2EL ≤ ${s2} ms (${(100 * good / rows.length).toFixed(0)}%)`;
+  };
+  const build = k => {
+    rows = S[k].map(r => r.slice());
+    $(".tbl", w).innerHTML = `<table style="font-family:var(--mono);font-size:13px"><tr><th>req</th><th>TTFT (ms)</th><th>E2EL (ms)</th><th>output tokens</th><th>TPOT = (E2EL−TTFT)/(N−1)</th><th>SLO</th></tr>` +
+      rows.map((r, i) => `<tr data-i="${i}"><td>R${i + 1}</td>` + r.map((v, j) => `<td><input type="number" value="${v}" data-j="${j}" style="width:80px"></td>`).join("") + `<td class="tp"></td><td class="ok"></td></tr>`).join("") + "</table>";
+    $$(".tbl tr[data-i]", w).forEach((tr, i) => $$("input", tr).forEach(inp => inp.oninput = () => { rows[i][+inp.dataset.j] = Math.max(1, +inp.value); calc(); }));
+    calc();
+  };
+  [".slo1", ".slo2"].forEach(s => $(s, w).oninput = calc);
+  radio(w, "button[data-s]", b => build(b.dataset.s)); build("mixed");
+}
+
+/* ---------- roofline ---------- */
+function initRoofline() {
+  const w = $("#w-roofline"); if (!w) return;
+  const c = $("canvas", w);
+  const draw = () => {
+    const B = 2 ** +$(".b", w).value, n = 2 ** +$(".n", w).value; const [Pt, BW] = $(".gpu", w).value.split(",").map(Number);
+    $(".bv", w).textContent = B; $(".nv", w).textContent = n.toLocaleString();
+    const Pmax = Pt * 1e12, Bh = BW * 1e12, ridge = Pmax / Bh;
+    const x = cv(c), L = 60, Bt = 35, Wd = c.width - L - 20, Ht = c.height - Bt - 15;
+    const lx0 = -1, lx1 = 5, ly0 = 11, ly1 = 16;
+    const X = I => L + (Math.log10(I) - lx0) / (lx1 - lx0) * Wd, Y = P => 15 + Ht * (1 - (Math.log10(P) - ly0) / (ly1 - ly0));
+    x.fillStyle = "rgba(124,58,237,.12)"; x.fillRect(L, 15, X(ridge) - L, Ht); x.fillStyle = "rgba(217,119,6,.12)"; x.fillRect(X(ridge), 15, L + Wd - X(ridge), Ht);
+    x.strokeStyle = ink(); x.lineWidth = 2.5; x.beginPath(); x.moveTo(X(10 ** lx0), Y(10 ** lx0 * Bh)); x.lineTo(X(ridge), Y(Pmax)); x.lineTo(X(10 ** lx1), Y(Pmax)); x.stroke(); x.lineWidth = 1;
+    x.fillStyle = mut(); x.font = "12px sans-serif";
+    for (let e = lx0; e <= lx1; e++) x.fillText("10^" + e, X(10 ** e) - 12, c.height - 18);
+    x.fillText("arithmetic intensity I (FLOPs/byte, log)", L + Wd / 2 - 110, c.height - 3);
+    x.fillText("memory-bound", L + 8, 32); x.fillText("compute-bound", X(ridge) + 8, 32); x.fillText(`ridge I* = ${ridge.toFixed(0)}`, X(ridge) - 30, Y(Pmax) - 8);
+    const pt = (I, col, lab) => { const P = Math.min(Pmax, I * Bh); x.fillStyle = col; x.beginPath(); x.arc(X(I), Y(P), 7, 0, 7); x.fill(); x.fillStyle = ink(); x.fillText(lab, X(I) + 10, Y(P) + 16); return P; };
+    const Pd = pt(B, "#2563eb", "decode (B=" + B + ")"), Pp = pt(n, "#d97706", "prefill (n=" + n + ")");
+    $(".out", w).textContent = `Decode, batch ${B}: I ≈ ${B} FLOPs/byte → ${(Pd / 1e12).toFixed(1)} TFLOP/s = ${(100 * Pd / Pmax).toFixed(1)}% of peak (${B < ridge ? "memory-bound" : "compute-bound"}).\n` +
+      `Prefill, ${n.toLocaleString()} tokens: I ≈ ${n.toLocaleString()} → ${(Pp / 1e12).toFixed(0)} TFLOP/s = ${(100 * Pp / Pmax).toFixed(0)}% of peak (${n < ridge ? "memory-bound" : "compute-bound"}).\n` +
+      `7B model, decode: each step reads 14 GB of weights → at most ${(BW * 1e12 / 14e9).toFixed(0)} steps/s, i.e. ~${(BW * 1e12 / 14e9 * B).toFixed(0)} tokens/s across the batch (ignoring KV cache).`;
+  };
+  [".b", ".n", ".gpu"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- KV cache calculator ---------- */
+function initKV() {
+  const w = $("#w-kv"); if (!w) return;
+  let a = "gqa";
+  const upd = () => {
+    const L = +$(".L", w).value, h = +$(".h", w).value, ctx = 2 ** +$(".ctx", w).value, by = +$(".by", w).value, dh = 128;
+    const gEl = $(".g", w); gEl.max = h; let g = Math.min(+gEl.value, h);
+    if (a === "mha") g = h; if (a === "mqa") g = 1;
+    $(".Lv", w).textContent = L; $(".hv", w).textContent = h; $(".gv", w).textContent = a === "mla" ? "—" : g; $(".ctxv", w).textContent = ctx.toLocaleString();
+    const per = a === "mla" ? L * (512 + 64) * by : 2 * L * g * dh * by, mha = 2 * L * h * dh * by;
+    const tot = per * ctx, fits = Math.floor(40e9 / tot);
+    $(".out", w).textContent = (a === "mla" ? `MLA: one latent of 512 dims (+64 for decoupled RoPE keys) per token per layer\n` : `${a.toUpperCase()}: ${g} K/V head(s) shared by ${h} query heads, d_head = 128\n`) +
+      `KV per token = ${a === "mla" ? `${L} × 576 × ${by}` : `2 × ${L} × ${g} × 128 × ${by}`} bytes = ${(per / 1024).toFixed(1)} KiB  (MHA would be ${(mha / 1024).toFixed(1)} KiB → saving ${(100 * (1 - per / mha)).toFixed(1)}%)\n` +
+      `One ${ctx.toLocaleString()}-token sequence: ${(tot / 2 ** 30).toFixed(2)} GiB\n` +
+      `With 40 GB left for KV cache: ${fits} concurrent sequence(s) of this length`;
+  };
+  [".L", ".h", ".g", ".ctx", ".by"].forEach(s => $(s, w).oninput = upd);
+  radio(w, "button[data-a]", b => { a = b.dataset.a; upd(); }); upd();
+}
+
+/* ---------- PagedAttention ---------- */
+function initPaged() {
+  const w = $("#w-paged"); if (!w) return;
+  let reqs = [];
+  const CAP = 16384;
+  const fresh = () => { reqs = Array.from({ length: 14 }, () => ({ p: 50 + Math.floor(Math.random() * 400), o: 20 + Math.floor(Math.random() ** 2 * 900) })); };
+  const cols = ["#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed", "#0891b2", "#dc2626"];
+  const draw = () => {
+    const mx = +$(".mx", w).value, B = +$(".bs", w).value; $(".mxv", w).textContent = mx; $(".bsv", w).textContent = B;
+    const sc = 760 / CAP; let A = "", usedA = 0, fitA = 0, posA = 0, Bh = "", posB = 0, fitB = 0, usedB = 0;
+    reqs.forEach((r, i) => {
+      const res = r.p + mx, real = r.p + r.o, col = cols[i % cols.length];
+      if (posA + res <= CAP) { A += `<div style="position:absolute;left:${posA * sc}px;width:${res * sc}px;top:0;bottom:0;background:${col}33;border-left:1px solid #fff"><div style="width:${real / res * 100}%;height:100%;background:${col}"></div></div>`; posA += res; usedA += real; fitA++; }
+      const blocks = Math.ceil(real / B) * B;
+      if (posB + blocks <= CAP) { Bh += `<div style="position:absolute;left:${posB * sc}px;width:${blocks * sc}px;top:0;bottom:0;background:${col}55;border-left:1px solid #fff"><div style="width:${real / blocks * 100}%;height:100%;background:${col}"></div></div>`; posB += blocks; usedB += real; fitB++; }
+    });
+    const bar = h => `<div style="position:relative;height:26px;width:760px;max-width:100%;background:var(--soft);border-radius:4px;overflow:hidden;margin:3px 0">${h}</div>`;
+    $(".memA", w).innerHTML = bar(A); $(".memB", w).innerHTML = bar(Bh);
+    $(".out", w).textContent = `GPU KV budget: ${CAP.toLocaleString()} token slots. Solid = real tokens, faded = reserved but empty.\n` +
+      `Contiguous: ${fitA}/${reqs.length} requests fit, ${(100 * usedA / (posA || 1)).toFixed(0)}% of reserved memory holds real tokens.\n` +
+      `Paged (B = ${B}): ${fitB}/${reqs.length} requests fit, ${(100 * usedB / (posB || 1)).toFixed(0)}% utilisation (waste ≤ ${B - 1} slots per request).\n` +
+      `Smaller B → less waste but a bigger block table; larger B → waste creeps back.`;
+  };
+  [".mx", ".bs"].forEach(s => $(s, w).oninput = draw);
+  $(".new", w).onclick = () => { fresh(); draw(); }; fresh(); draw();
+}
+
+/* ---------- speculative decoding ---------- */
+function initSpec() {
+  const w = $("#w-spec"); if (!w) return;
+  const toks = ["dogs", "love", "chasing", "after", "cars"], p = [0.8, 0.7, 0.9, 0.8, 0.7], q = [0.9, 0.8, 0.8, 0.3, 0.8];
+  let rounds = 0, totTok = 0;
+  $(".round", w).onclick = () => {
+    let html = "", n = 0;
+    for (let i = 0; i < 5; i++) {
+      const pr = Math.min(1, q[i] / p[i]), u = Math.random();
+      if (u < pr) { n++; html += `<span class="tok graded" title="u=${u.toFixed(2)} < ${pr.toFixed(2)}">${toks[i]} ✓ <small>${q[i] >= p[i] ? "q≥p" : "p=" + pr.toFixed(2) + ", u=" + u.toFixed(2)}</small></span>`; }
+      else { html += `<span class="tok masked">${toks[i]} ✗ <small>accept p=${pr.toFixed(2)}, u=${u.toFixed(2)}</small></span><span class="tok target">resample from (q−p)₊</span>`; n++; break; }
+      if (i === 4) { html += `<span class="tok ctx">+ bonus token from target</span>`; n++; }
+    }
+    rounds++; totTok += n;
+    $(".trace", w).innerHTML = html + `<div class="small">This round: ${n} token(s) from ONE target forward pass. Average over ${rounds} round(s): ${(totTok / rounds).toFixed(2)} tokens/pass.</div>`;
+  };
+  $(".reset", w).onclick = () => { rounds = 0; totTok = 0; $(".trace", w).innerHTML = ""; };
+  const c = $("canvas", w);
+  const draw = () => {
+    const al = +$(".al", w).value, ga = +$(".ga", w).value, cc = +$(".c", w).value;
+    $(".alv", w).textContent = al.toFixed(2); $(".gav", w).textContent = ga; $(".cv", w).textContent = cc.toFixed(2);
+    const tau = g => (1 - al ** (g + 1)) / (1 - al), sp = g => tau(g) / (g * cc + 1);
+    const x = cv(c), L = 45, B = 28, Wd = c.width - L - 20, Ht = c.height - B - 12, G = 12;
+    const vals = Array.from({ length: G }, (_, i) => sp(i + 1)), mx = Math.max(4, ...vals) * 1.1;
+    x.fillStyle = mut(); x.font = "12px sans-serif"; x.strokeStyle = line();
+    for (let v = 0; v <= mx; v += 1) { const y = 12 + Ht * (1 - v / mx); x.beginPath(); x.moveTo(L, y); x.lineTo(L + Wd, y); x.stroke(); x.fillText(v + "×", 12, y + 4); }
+    vals.forEach((v, i) => { const bw = Wd / G - 6, px = L + i * Wd / G + 3, h = Ht * v / mx; x.fillStyle = i + 1 === ga ? "#d97706" : (v < 1 ? "#d64545" : "#93c5fd"); x.fillRect(px, 12 + Ht - h, bw, h); x.fillStyle = mut(); x.fillText("γ=" + (i + 1), px, c.height - 8); });
+    const y1 = 12 + Ht * (1 - 1 / mx); x.strokeStyle = "#d64545"; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(L, y1); x.lineTo(L + Wd, y1); x.stroke(); x.setLineDash([]);
+    const best = vals.indexOf(Math.max(...vals)) + 1;
+    $(".out", w).textContent = `τ = (1 − α^(γ+1))/(1 − α) = ${tau(ga).toFixed(2)} tokens per target pass\nspeedup = τ/(γc + 1) = ${sp(ga).toFixed(2)}×   (best γ here: ${best}, ${Math.max(...vals).toFixed(2)}×)\n` +
+      (sp(ga) < 1 ? "Slower than plain decoding: drafts are rejected too often for their cost." : al < 0.5 ? "Low acceptance: long drafts are mostly wasted work." : "High acceptance: drafting further pays off, until the draft cost catches up.");
+  };
+  [".al", ".ga", ".c"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  [initMem, initOnline, initPipe, initRopeRel, initGAE, initAsync, initTTC, initFKL, initDecode, initMetrics, initRoofline, initKV, initPaged, initSpec].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
+});

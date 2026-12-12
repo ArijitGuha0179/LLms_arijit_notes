@@ -22,8 +22,8 @@
 
 <header>
   <h1>LLMs</h1>
-  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
-  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), and your earlier pretraining notes. Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
+  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → (training at scale on GPUs) → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents → inference &amp; serving</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
+  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), CME295 Lecture 5 “LLM Systems” and Lecture 6 “LLM Reasoning” (slides + videos), CS224N 2026 Lectures 12–13 “Reasoning” (decoding, R1, PPO/GRPO/DAPO, speculative decoding, RL infrastructure, on-policy distillation, long context, test-time compute), Modular's LLM inference handbook, and your earlier pretraining notes. Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
 </header>
 
 <!-- ======================= 0. BIG PICTURE ======================= -->
@@ -48,11 +48,13 @@
     <a class="pst" href="#s-pref" style="background:var(--s4)"><b>Preference tuning</b>RLHF / DPO</a><span class="arrow">→</span>
     <a class="pst" href="#s-reason" style="background:var(--s5)"><b>Reasoning RL</b>RLVR / GRPO</a><span class="arrow">→</span>
     <a class="pst" href="#s-distill" style="background:var(--s6)"><b>Distillation</b>teacher → student</a><span class="arrow">→</span>
-    <a class="pst" href="#s-agents" style="background:var(--s7)"><b>Tools &amp; agents</b>agentic RL</a>
+    <a class="pst" href="#s-agents" style="background:var(--s7)"><b>Tools &amp; agents</b>agentic RL</a><span class="arrow">→</span>
+    <a class="pst" href="#s-infer" style="background:var(--s9)"><b>Inference</b>serve it fast</a>
   </div>
   <div class="box key"><span class="bt">Pre-training vs post-training</span>
   <b>Pre-training</b> (pretraining + mid-training) builds <i>ability</i>: facts, grammar, code, maths. Its only job is predicting the next token on huge corpora. <b>Post-training</b> (SFT, RLHF/DPO, RLVR, distillation, agentic RL) <i>directs</i> that ability into a helpful, honest, correct assistant. As Huang puts it: <i>pretraining gives the parrot its knowledge; post-training gives it a job.</i></div>
   <div class="box intuition"><span class="bt">Side road: adapting a model cheaply</span>Not every adaptation needs a training stage. <a href="#s-prompt"><b>Prompting</b></a> (zero-shot, few-shot, chain of thought) changes only the input, and <a href="#s-peft"><b>PEFT</b></a> (LoRA, QLoRA, adapters, soft prompts) trains well under 1% of the weights. Both can be applied to any model in the pipeline, and PEFT is how most people actually run SFT or DPO on their own GPU.</div>
+  <div class="box intuition"><span class="bt">Under the hood: systems</span>Two sections are about <i>making it run</i> rather than <i>what to learn</i>: <a href="#s-systems"><b>training at scale</b></a> (GPU memory, FlashAttention, data/tensor/pipeline/context/expert parallelism) right after pretraining, where it is first needed, and <a href="#s-infer"><b>inference &amp; serving</b></a> (decoding, latency metrics, KV cache, PagedAttention, speculative decoding) at the end, once the model is trained.</div>
   <div class="figrow">
     <figure class="fig"><img loading="lazy" src="figs/huang_0092.jpg" alt=""><figcaption>The road map: SFT (how it learns to answer) → RLHF / DPO (what people prefer) → RLVR / thinking (getting things right) → distillation, tools and agents.<span class="src">Huang, “LLM Post-Training” @ 1:32</span></figcaption></figure>
     <figure class="fig"><img loading="lazy" src="figs/huang_0202.jpg" alt=""><figcaption>Base model vs chat model on “What is the capital of France?”: the base model writes more quiz questions; the chat model answers.<span class="src">Huang, “LLM Post-Training” @ 3:22</span></figcaption></figure>
@@ -99,13 +101,14 @@
     <tr><th>Component</th><th>What it does</th><th>Intuition</th></tr>
     <tr><td><b>RoPE</b> (rotary position embeddings)</td><td>Rotates query/key pairs by an angle $m\theta_i$ that depends on position $m$</td><td>Each pair is a clock hand turning at its own speed. Attention then depends only on <i>relative</i> distance. Key for <a href="#longctx">long context</a>.</td></tr>
     <tr><td><b>RMSNorm, Pre-Norm</b></td><td>Normalise before each sub-layer</td><td>Keeps very deep networks numerically stable.</td></tr>
-    <tr><td><b>GQA</b> (grouped-query attention)</td><td>Several query heads share one key/value head</td><td>A smaller KV cache gives faster decoding.</td></tr>
+    <tr><td><b>GQA</b> (grouped-query attention)</td><td>Several query heads share one key/value head</td><td>A smaller KV cache gives faster decoding (<a href="#kvcache">details</a>).</td></tr>
+    <tr><td><b>FlashAttention</b></td><td>Exact attention computed block by block in fast on-chip memory</td><td>Same maths, far fewer memory trips (<a href="#flashattn">details</a>).</td></tr>
     <tr><td><b>SWA</b> (sliding-window attention)</td><td>Some layers attend only to the last $w$ tokens</td><td>Cuts the $O(n^2)$ cost.</td></tr>
     <tr><td><b>MoE</b> (mixture of experts)</td><td>A router activates only a few FFN “experts” per token</td><td>Huge total parameters, small active compute.</td></tr>
   </table>
   <div class="figrow">
     <figure class="fig"><img loading="lazy" src="figs/cme_004.jpg" alt=""><figcaption>Recap: decoder-only LLMs plus scaling laws (Kaplan 2020; Chinchilla 2022).<span class="src">CME295 Lec 3, slide 4</span></figcaption></figure>
-    <figure class="fig"><img loading="lazy" src="figs/pre_024.jpg" alt=""><figcaption>The three architecture families. Each has its natural pretraining objective (see §4).<span class="src">CS224N Lec 6</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/pre_024.jpg" alt=""><figcaption>The three architecture families. Each has its natural pretraining objective (see <a href="#threeways">§3</a>).<span class="src">CS224N Lec 6</span></figcaption></figure>
   </div>
 </section>
 
@@ -212,7 +215,7 @@
     <div>Prompt: <b>“The capital of France is”</b></div>
     <div class="ctl"><label>temperature T = <span class="tval"></span></label><input type="range" min="0.2" max="2.5" step="0.05" value="1"><button class="gen">Sample a token</button></div>
     <div class="bars"></div><div class="out">…</div>
-    <div class="small">$p_i = e^{z_i/T}/\sum_j e^{z_j/T}$. Low T is greedy and repetitive; high T is creative and random.</div>
+    <div class="small">$p_i = e^{z_i/T}/\sum_j e^{z_j/T}$. Low T is greedy and repetitive; high T is creative and random. Greedy, beam search, top-k and top-p are compared in <a href="#decoding">decoding</a>.</div>
   </div>
   <div class="vids"><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=369s">CME295 @ 6:09 objective</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=612s">CME295 @ 10:12 cross-entropy derivation</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=5l3l9aEwHlo&t=92s">Huang @ 1:32 pretraining in 90 s</a></div>
 
@@ -315,10 +318,174 @@
   </div>
 </section>
 
-<!-- ======================= 4. MID-TRAINING ======================= -->
+
+<!-- ======================= 4. SYSTEMS: TRAINING AT SCALE ======================= -->
+<section class="stage" id="s-systems" data-stage="Systems · training at scale">
+  <span class="stage-tag" style="background:var(--s8)">Systems</span>
+  <h2>4 · Training at scale: GPUs, FlashAttention and parallelism</h2>
+  <p class="lead">Everything so far was “what to compute”. This section is “how to make it physically run”: a transformer is a pile of matrix multiplications, GPUs are excellent at those, but a single GPU is too <b>small</b> and too <b>slow</b> for an LLM. Two questions organise the whole topic: <b>how do we make it fit?</b> and <b>how do we make it fast?</b></p>
+
+  <h3 id="gpu">Why GPUs, and the two hard limits</h3>
+  <p>Both decoder sub-layers (masked attention and the feed-forward network) are matrix multiplications. In $C=AB$ every entry $C_{ij}=\sum_k A_{ik}B_{kj}$ is an independent dot product, so thousands of GPU cores can compute them at the same time. Two units get confused all the time:</p>
+  <ul>
+    <li><b>FLOPs</b> (lower-case s): a <i>count</i> of floating-point operations, the compute <b>budget</b> of a job (used in <a href="#scaling">scaling laws</a>).</li>
+    <li><b>FLOP/s</b> (FLOPS): operations <i>per second</i>, the <b>speed</b> of the hardware. An H200 does on the order of 1,000 TFLOP/s in BF16.</li>
+  </ul>
+  <p><b>Limit 1: memory.</b> An NVIDIA H200 has <b>141 GB</b> of HBM. Napkin maths for a 100B-parameter model stored in FP16/BF16 (2 bytes per parameter): $100\times10^9\times 2\text{ B}=200\text{ GB}>141\text{ GB}$. The weights alone don't fit, before any training state. <b>Limit 2: cost.</b> Training sees trillions of tokens and serving answers millions of requests, so every wasted read, write or idle second is paid for.</p>
+  <h4>What has to live in memory during training</h4>
+  <table>
+    <tr><th>Item</th><th>Why it's needed</th><th>Typical size (mixed precision + Adam)</th></tr>
+    <tr><td><b>Parameters</b> $\theta$</td><td>The model itself, $O(\text{billions})$ to $O(\text{trillions})$</td><td>2 bytes/param (BF16) + a 4-byte FP32 master copy</td></tr>
+    <tr><td><b>Gradients</b> $\nabla\mathcal{L}(\theta)$</td><td>Backward pass: direction that lowers the loss</td><td>2 bytes/param</td></tr>
+    <tr><td><b>Optimizer state</b></td><td>Adam keeps two running averages per weight: $m_t=\beta_1m_{t-1}+(1-\beta_1)g_t$, $v_t=\beta_2v_{t-1}+(1-\beta_2)g_t^2$</td><td>4 + 4 bytes/param (FP32)</td></tr>
+    <tr><td><b>Activations</b></td><td>Saved in the forward pass so the backward pass can compute gradients</td><td>Grows with <b>batch size × sequence length</b> × model width (attention adds an $n^2$ term unless you use FlashAttention)</td></tr>
+  </table>
+  <p>Adding the per-parameter items gives the classic rule of thumb: <b>≈16 bytes per parameter</b> before activations ($2+4+2+4+4$). A 7B model therefore needs about $7\times10^9\times16\approx112$ GB just for weights, gradients and Adam: one H100 (80 GB) is not enough to train even a “small” LLM naïvely.</p>
+  <div class="widget" id="w-mem"><span class="wt">will it fit? memory per GPU</span>
+    <div class="ctl"><label>parameters <input type="range" class="p" min="0.5" max="405" step="0.5" value="7"> <b class="pv"></b> B</label>
+    <label>GPUs <input type="range" class="g" min="1" max="64" step="1" value="8"> <b class="gv"></b></label>
+    <label>GPU memory <select class="hbm"><option value="24">24 GB (RTX 4090)</option><option value="80" selected>80 GB (H100)</option><option value="141">141 GB (H200)</option><option value="192">192 GB (B200)</option></select></label></div>
+    <div class="ctl"><button data-z="inf">Inference (BF16 weights only)</button><button data-z="0" class="on">Train: plain data parallel</button><button data-z="1">ZeRO-1</button><button data-z="2">ZeRO-2</button><button data-z="3">ZeRO-3 / FSDP</button></div>
+    <div class="bars"></div>
+    <div class="out"></div>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_007.jpg" alt=""><figcaption>The H200 datasheet: compute speed in TFLOP/s per data type, 141 GB of memory, and the transfer speed in TB/s.<span class="src">CME295 Lecture 5, slide 7</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_009.jpg" alt=""><figcaption>Napkin maths: 100B parameters × 2 bytes = 200 GB &gt; the memory limit, and training also needs gradients, optimizer states and activations.<span class="src">CME295 Lecture 5, slide 9</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_068.jpg" alt=""><figcaption>The weight update needs the optimizer state: Adam's first and second moments for every parameter.<span class="src">CME295 Lecture 5, slide 68</span></figcaption></figure>
+  </div>
+
+  <h3 id="memhier">Inside a GPU: big-and-slow HBM vs small-and-fast SRAM</h3>
+  <p>Computation happens in the on-chip <b>compute units</b>. Data has to be brought to them from memory, and there are two very different kinds:</p>
+  <table>
+    <tr><th></th><th>HBM (high-bandwidth memory)</th><th>SRAM (on-chip)</th></tr>
+    <tr><td>Size</td><td>~100 GB (the number on the datasheet)</td><td>~tens to hundreds of MB</td></tr>
+    <tr><td>Bandwidth</td><td>~1–5 TB/s</td><td>~10–20 TB/s (about 10× faster)</td></tr>
+    <tr><td>Where</td><td>Off chip</td><td>On chip, next to the compute units</td></tr>
+  </table>
+  <div class="box intuition"><span class="bt">Kitchen analogy</span>HBM is the pantry: huge, but a walk away. SRAM is the cutting board: tiny, but right under your hands. A good cook doesn't walk to the pantry for every onion. A good GPU kernel doesn't go to HBM for every number. Many “slow” operations are slow not because of arithmetic but because of <b>trips to the pantry</b>.</div>
+  <figure class="fig single"><img loading="lazy" src="figs/l5_100.jpg" alt=""><figcaption>Orders of magnitude: HBM ~100 GB, SRAM ~100 MB, transfers in TB/s, and the compute units (CU) on chip.<span class="src">CME295 Lecture 5, slide 100</span></figcaption></figure>
+
+  <h3 id="flashattn">FlashAttention: exact attention with far fewer memory trips</h3>
+  <p><b>The problem.</b> Self-attention computes $\operatorname{softmax}\!\big(QK^\top/\sqrt{d_k}\big)V$. The score matrix $S=QK^\top$ is $n\times n$: for $n=1{,}000$ tokens that is a million numbers per head, for $n=4{,}096$ about 16 million, and 16K tokens need 256× the memory of 1K. The naïve kernel does three round trips through HBM:</p>
+  <ol>
+    <li>read $Q,K$ → compute $S=QK^\top$ → <b>write $S$ to HBM</b></li>
+    <li>read $S$ → compute $P=\operatorname{softmax}(S)$ → <b>write $P$ to HBM</b></li>
+    <li>read $P,V$ → compute $O=PV$ → write $O$</li>
+  </ol>
+  <p>Why not do it all in SRAM at once? Because the softmax needs the <b>whole row</b>: $\operatorname{softmax}(s)_i=e^{s_i}/\sum_j e^{s_j}$ can't be computed until every $s_j$ in the row is known, and a whole row of $S$ doesn't fit in SRAM for long sequences. FlashAttention (Dao et al., 2022) removes that obstacle with a bit of algebra.</p>
+
+  <h4>Step 1: the softmax-weighted sum can be built incrementally</h4>
+  <p>Take one query: a row of scores $s=(s_1,\dots,s_n)$ and the value vectors $v_1,\dots,v_n$. What we want is</p>
+  $$o=\operatorname{softmax}(s)\,v=\sum_{i=1}^{n}\frac{e^{s_i}}{\sum_{j}e^{s_j}}\,v_i=\frac{\overbrace{\textstyle\sum_i e^{s_i}v_i}^{N_n}}{\underbrace{\textstyle\sum_j e^{s_j}}_{D_n}}$$
+  <p>Both the numerator and the denominator are plain running sums, so they can be updated one key at a time: $N_{t+1}=N_t+e^{s_{t+1}}v_{t+1}$ and $D_{t+1}=D_t+e^{s_{t+1}}$, with $o=N_n/D_n$ at the end. No full row is ever needed: matmul, softmax and the second matmul can be <b>fused</b> into one pass.</p>
+
+  <h4>Step 2: keep the exponentials small (the max trick)</h4>
+  <p>$e^{s}$ overflows quickly (in FP16 already at $s\approx 11$). Since $N/D=(cN)/(cD)$ for any constant $c$, choose $c=e^{-m}$ where $m$ is the largest score seen so far. When a bigger score arrives, the old sums were scaled with the old max, so they must be <b>rescaled</b> by $\alpha_t=e^{m_t-m_{t+1}}$ (the ratio of the new constant to the old one):</p>
+  $$m_{t+1}=\max(m_t,s_{t+1}),\qquad \alpha_t=e^{m_t-m_{t+1}},\qquad N_{t+1}=\alpha_t N_t+e^{s_{t+1}-m_{t+1}}v_{t+1},\qquad D_{t+1}=\alpha_t D_t+e^{s_{t+1}-m_{t+1}}$$
+  <p>Every exponent is now $\le 0$, so every exponential is in $(0,1]$. If a term underflows to 0 that is harmless (it was negligible anyway); the dangerous case, a huge number, can no longer happen. Two ideas, and that's all the “scary” FlashAttention formulas are: <b>iterate the numerator and denominator</b>, and <b>rescale by the running max</b>.</p>
+  <div class="widget" id="w-online"><span class="wt">online softmax: process the keys one at a time</span>
+    <div class="small">Scores $s_i=q\cdot k_i$ and scalar values $v_i$ for one query. Step through and compare with the exact softmax computed over the whole row.</div>
+    <div class="ctl"><button class="step">Next key ▶</button><button class="all">Run all</button><button class="reset">Reset</button><button class="rnd">New random row</button></div>
+    <div class="tbl"></div>
+    <div class="out"></div>
+  </div>
+
+  <h4>Step 3: tile it so blocks live in SRAM</h4>
+  <p>Load a block of queries, then stream blocks of $K$ and $V$ through SRAM, updating $(m,N,D)$ for every query in the block; write only the final $O$ block to HBM. The $n\times n$ matrix is <b>never materialised</b>. Memory for attention drops from $O(n^2)$ to $O(n)$, and HBM traffic drops by a large factor.</p>
+  <h4>Step 4 (training): recompute instead of storing</h4>
+  <p>The backward pass needs $S$ and $P$. Instead of saving them to HBM in the forward pass, FlashAttention <b>recomputes</b> them block by block from $Q,K,V$ (which are kept) using the same SRAM trick. This does <i>more</i> arithmetic but <i>less</i> memory traffic, and because attention is memory-bound the trade wins: in the paper's GPT-2 example, 75.2 vs 66.6 GFLOPs, yet HBM reads/writes fall from 40.3 GB to 4.4 GB and runtime from 41.7 ms to 7.3 ms.</p>
+  <div class="box key"><span class="bt">FlashAttention is exact</span>No approximation anywhere: $N_n/D_n$ is algebraically identical to the textbook formula. It is purely an <b>IO-aware</b> rewrite (tiling + kernel fusion + recomputation) that exploits the speed gap between SRAM and HBM. That is why it is used in training (PyTorch's <code>scaled_dot_product_attention</code> dispatches to it), in inference engines (vLLM, SGLang, TensorRT-LLM, MAX) and is a key enabler of <a href="#longctx">long context</a>.</div>
+  <table>
+    <tr><th>Version</th><th>Year</th><th>What changed</th><th>Reported gain</th></tr>
+    <tr><td>FlashAttention-1</td><td>2022</td><td>IO-aware tiling, fused softmax + matmuls, recomputation</td><td>2–4× faster attention, up to 10× less memory</td></tr>
+    <tr><td>FlashAttention-2</td><td>2023</td><td>Better parallelism and work split across warps; fewer non-matmul FLOPs</td><td>~2× over FA-1</td></tr>
+    <tr><td>FlashAttention-3</td><td>2024</td><td>Hopper (H100): asynchrony, warp specialisation, FP8 tensor cores</td><td>Up to ~740 TFLOP/s (≈75% utilisation)</td></tr>
+    <tr><td>FlashAttention-4</td><td>2026</td><td>Blackwell (B200): tensor cores got much faster than shared memory and the exponential units, so it pipelines MMA, emulates exponentials in software and rescales the softmax only when needed</td><td>Up to ~1,600 TFLOP/s BF16 on B200</td></tr>
+  </table>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_017.jpg" alt=""><figcaption>The idea: reduce movement of data in and out of the big-and-slow HBM.<span class="src">CME295 Lecture 5, slide 17</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_030.jpg" alt=""><figcaption>The objective: compute softmax(s)·v “in a smart way”, without materialising the full row first.<span class="src">CME295 Lecture 5, slide 30</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_039.jpg" alt=""><figcaption>Three keys: N₃ and D₃ are running sums, and the output is N₃/D₃.<span class="src">CME295 Lecture 5, slide 39</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_040.jpg" alt=""><figcaption>e^{s} can be huge, but N/D = (C·N)/(C·D), so pick C = e^{−max s} wisely.<span class="src">CME295 Lecture 5, slide 40</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_047.jpg" alt=""><figcaption>The general recurrence with the running max m and the rescaling factor α.<span class="src">CME295 Lecture 5, slide 47</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_056.jpg" alt=""><figcaption>FlashAttention in action: blocks of Q, K, V go to SRAM; only the block of O is written back to HBM.<span class="src">CME295 Lecture 5, slide 56</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_059.jpg" alt=""><figcaption>Second idea for training: recompute S and P with tiling in SRAM rather than storing them in HBM.<span class="src">CME295 Lecture 5, slide 59</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_060.jpg" alt=""><figcaption>Results: more FLOPs, but about 9× less HBM traffic and a much shorter runtime, with exact computation.<span class="src">CME295 Lecture 5, slide 60</span></figcaption></figure>
+  </div>
+
+  <h3 id="parallel">Many GPUs: the five dimensions of parallelism</h3>
+  <p>When the model, its training state or its activations don't fit on one device, or one device is too slow, split the work. There are two families: split the <b>data</b>, or split the <b>model's computation</b>.</p>
+  <h4>Data parallelism (DP) and ZeRO</h4>
+  <p>Each GPU gets a different slice of the batch, runs forward and backward independently, then the GPUs <b>average their gradients</b> (an all-reduce) so every replica takes the same step. Plain DP keeps a full copy of parameters, gradients and optimizer state on every GPU: lots of redundancy. <b>ZeRO</b> (“Zero Redundancy Optimizer”, Rajbhandari et al., 2019, the idea behind PyTorch FSDP) shards that state instead:</p>
+  <table>
+    <tr><th>Stage</th><th>Sharded across $N$ GPUs</th><th>Memory per GPU (bytes/param)</th><th>Extra communication</th></tr>
+    <tr><td>Plain DP</td><td>nothing</td><td>$2+2+12=16$</td><td>gradient all-reduce</td></tr>
+    <tr><td>ZeRO-1</td><td>optimizer state</td><td>$2+2+12/N$</td><td>≈ same as DP</td></tr>
+    <tr><td>ZeRO-2</td><td>+ gradients</td><td>$2+(2+12)/N$</td><td>≈ same as DP</td></tr>
+    <tr><td>ZeRO-3 / FSDP</td><td>+ parameters</td><td>$16/N$</td><td>parameters are gathered layer by layer when needed (~1.5× DP traffic)</td></tr>
+  </table>
+  <div class="box key"><span class="bt">Why ZeRO is still <i>data</i> parallelism</span>Each GPU still runs <b>the whole model</b> on its own sub-batch. When it needs weights it doesn't hold, it asks the other GPUs for them, uses them, and drops them. Model parallelism, by contrast, puts <b>different parts of the computation</b> on different devices. It's not free: you trade memory for communication, but “slow” beats “doesn't fit at all”.</div>
+  <h4>Model parallelism: four ways to cut the computation</h4>
+  <table>
+    <tr><th>Type</th><th>What is split</th><th>How</th><th>Main cost</th></tr>
+    <tr><td><b>Tensor (TP)</b></td><td>Individual matrix multiplications</td><td>Attention heads are independent, so put different heads on different GPUs. In the FFN, split the first matrix by columns and the second by rows, so each GPU computes a partial result that is summed at the end.</td><td>Megatron-LM (Shoeybi et al., 2019). Communication <i>inside</i> every layer: needs very fast links (NVLink, within a node)</td></tr>
+    <tr><td><b>Pipeline (PP)</b></td><td>Layers</td><td>GPU 0 holds layers 1–8, GPU 1 layers 9–16, … Activations flow forward, gradients flow back.</td><td>GPipe (Huang et al., 2018). The <b>bubble</b>: GPUs wait idle for their turn</td></tr>
+    <tr><td><b>Context (CP)</b></td><td>The sequence</td><td>Each GPU keeps a block of queries; the key/value blocks are passed around a ring so every query eventually sees every key.</td><td>Ring Attention (Liu et al., 2023). K/V transfer, overlapped with compute</td></tr>
+    <tr><td><b>Expert (EP)</b></td><td>MoE experts</td><td>Different experts live on different GPUs. After attention, each token is sent to the device holding its routed expert and the result is sent back.</td><td>GShard (Lepikhin et al., 2020). All-to-all traffic; load imbalance</td></tr>
+  </table>
+  <p>With $p$ pipeline stages and the batch split into $m$ micro-batches, a simple (GPipe-style) schedule leaves each GPU idle for a fraction $\frac{p-1}{m+p-1}$ of the time. More micro-batches shrink the bubble; smarter schedules (1F1B, interleaving) shrink it further.</p>
+  <div class="widget" id="w-pipe"><span class="wt">pipeline parallelism: see the bubble</span>
+    <div class="ctl"><label>stages p <input type="range" class="ps" min="2" max="8" value="4"> <b class="psv"></b></label>
+    <label>micro-batches m <input type="range" class="ms" min="1" max="16" value="4"> <b class="msv"></b></label></div>
+    <div class="grid"></div>
+    <div class="out"></div>
+  </div>
+  <div class="box intuition"><span class="bt">5D parallelism in one picture</span>Real training runs <b>combine</b> them: TP inside a node (fast links), PP across nodes, DP/ZeRO across replicas, CP for very long sequences and EP for mixture-of-experts. Why not parallelise to the max? Every split adds communication and idle time, and GPUs are rented by the hour. The goal is the cheapest layout that fits and keeps every GPU busy.</div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_071.jpg" alt=""><figcaption>Data parallelism: divide the batch across devices; each holds parameters, gradients and optimizer state.<span class="src">CME295 Lecture 5, slide 71</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_074.jpg" alt=""><figcaption>ZeRO: remove redundant copies by sharding optimizer state (ZeRO-1), then gradients and parameters.<span class="src">CME295 Lecture 5, slide 74</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_075.jpg" alt=""><figcaption>Tensor parallelism on self-attention: heads computed on different devices, then combined.<span class="src">CME295 Lecture 5, slide 75</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_076.jpg" alt=""><figcaption>Tensor parallelism on the FFN: A split by columns, B by rows.<span class="src">CME295 Lecture 5, slide 76</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_078.jpg" alt=""><figcaption>Pipeline parallelism: forward (F) and backward (B) passes per micro-batch, and the idle “bubble”.<span class="src">CME295 Lecture 5, slide 78</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_079.jpg" alt=""><figcaption>Context parallelism: devices keep their queries and pass keys/values around.<span class="src">CME295 Lecture 5, slide 79</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_085.jpg" alt=""><figcaption>Expert parallelism: experts on different devices; tokens are sent to their expert and back.<span class="src">CME295 Lecture 5, slide 85</span></figcaption></figure>
+  </div>
+  <div class="vids"><span class="small">CME295 Lecture 5 (LLM Systems):</span> <a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=254s">4:14 GPUs and their limits</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=562s">9:22 FlashAttention: the problem</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=1059s">17:39 incremental softmax</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=1612s">26:52 the max trick</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=2286s">38:06 tiling in SRAM</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=2538s">42:18 recompute in backward</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3027s">50:27 training memory</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3271s">54:31 data parallel &amp; ZeRO</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3582s">59:42 tensor parallel</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3703s">61:43 pipeline parallel</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3825s">63:45 context parallel</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=3947s">65:47 expert parallel</a></div>
+  <div class="quiz"><span class="qt">Training at scale</span>
+    <div class="qblock" data-ans="1"><div class="q">FlashAttention does more FLOPs than standard attention in training. Why is it still faster?</div>
+      <button class="opt">It approximates the softmax with a cheaper function</button>
+      <button class="opt">Attention is memory-bound: it saves far more time on HBM reads/writes than it spends on recomputation</button>
+      <button class="opt">It skips the backward pass for attention</button>
+      <div class="expl">The runtime is dominated by trips to HBM. Recomputing $S,P$ in SRAM costs a few extra FLOPs but avoids writing and reading two $n\times n$ matrices.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">Why does FlashAttention rescale the running sums by $e^{m_t-m_{t+1}}$?</div>
+      <button class="opt">To make the result an approximation that is cheaper to compute</button>
+      <button class="opt">To normalise the value vectors</button>
+      <button class="opt">The earlier terms were scaled by the old max; multiplying by the ratio of the new and old constants puts every term on the same scale, so $N/D$ stays exact and no exponential overflows</button>
+      <div class="expl">$N/D=(cN)/(cD)$ for any $c$. Using $c=e^{-m}$ keeps exponents ≤ 0; when $m$ grows, the old part must be multiplied by $c_\text{new}/c_\text{old}$.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">A 7B model trained with Adam in mixed precision on 8 GPUs with ZeRO-3. Roughly how much parameter/gradient/optimizer memory per GPU?</div>
+      <button class="opt">About 14 GB (7B × 16 bytes ÷ 8)</button>
+      <button class="opt">About 112 GB (every GPU keeps a full copy)</button>
+      <button class="opt">About 1.75 GB (7B × 2 bytes ÷ 8)</button>
+      <div class="expl">16 bytes/param × 7B = 112 GB in total; ZeRO-3 shards all of it, so ≈14 GB each, plus activations.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Which parallelism splits individual matrix multiplications (e.g. attention heads) across GPUs?</div>
+      <button class="opt">Pipeline parallelism</button>
+      <button class="opt">Tensor parallelism</button>
+      <button class="opt">Data parallelism</button>
+      <div class="expl">TP cuts inside a layer, PP cuts between layers, DP cuts the batch, CP cuts the sequence, EP cuts the set of experts.</div></div>
+  </div>
+</section>
+
+<!-- ======================= 5. MID-TRAINING ======================= -->
 <section class="stage" id="s-mid" data-stage="Stage 2 · Mid-training">
   <span class="stage-tag" style="background:var(--s2)">Stage 2</span>
-  <h2>4 · Mid-training: higher-quality data and long context</h2>
+  <h2>5 · Mid-training: higher-quality data and long context</h2>
   <p class="lead">Still next-token prediction on a corpus, but now the data is <b>curated and aligned with target capabilities</b> (code, reasoning, agents, long documents), and the context window grows.</p>
   <div class="box key"><span class="bt">How is mid-training different from SFT?</span>Mid-training is still <b>unstructured text</b>: there are no prompt/response roles and every token is predicted. It just shifts the <i>distribution</i> toward what you care about. SFT changes the <i>behaviour</i>: it uses input→output pairs and computes the loss only on the answer (from the CME295 Q&amp;A).</div>
   <div class="figrow">
@@ -329,6 +496,54 @@
   <h3 id="longctx">Long-context training</h3>
   <p><b>Context</b> = how many tokens the model can see at once (its working memory). Pretraining used about 4K for efficiency. Real use needs 128K to 1M tokens: whole codebases, books, long agent traces. Mid-training extends the window in a <b>curriculum</b>: 4K → 32K → 128K → (1M).</p>
   <p><b>Why is it hard?</b> (1) Self-attention costs $O(n^2)$ in compute and memory. (2) Good long data is rare: you need documents where predicting a token truly requires information from far away. (3) RoPE angles past the training length were <b>never seen</b>.</p>
+  <p><b>Why bother?</b> Reasoning and agents need it: understanding a whole repository for software engineering, reviewing hundreds of pages in legal analysis, chat personalised on a long history, and maths problems that need long sequences of trial and error. The three obstacles, in CS224N's words, are <b>data</b>, <b>compute/memory</b> and <b>generalisation of positional embeddings</b>:</p>
+  <table>
+    <tr><th>Source</th><th>Typical length (tokens)</th><th>Comment</th></tr>
+    <tr><td>Common Crawl (web)</td><td>600 – 1,200</td><td>Blog posts, news, landing pages; often fragmented</td></tr>
+    <tr><td>Wikipedia</td><td>500 – 1,500</td><td>Some long entries, but the median article is short</td></tr>
+    <tr><td>Scientific papers (arXiv)</td><td>5,000 – 10,000+</td><td>Among the longest “natural” documents</td></tr>
+    <tr><td>Books (Project Gutenberg)</td><td>50,000 – 100,000+</td><td>Rare but critical for long-range dependencies</td></tr>
+    <tr><td>GitHub code</td><td>100 – 5,000</td><td>Scripts are short; whole libraries are long</td></tr>
+  </table>
+  <p>So most of the internet can't even fill a 4K window: long-context data has to be upsampled, concatenated from related documents, or synthesised.</p>
+
+  <h4>How a transformer knows word order: three generations of positional encoding</h4>
+  <p>Attention by itself is order-blind (shuffle the tokens and every score stays the same), so position has to be injected.</p>
+  <ul>
+    <li><b>Sinusoidal</b> (Vaswani et al., 2017), <b>added</b> to the token embedding: $PE_{(pos,2i)}=\sin\!\big(pos/10000^{2i/d}\big)$, $PE_{(pos,2i+1)}=\cos\!\big(pos/10000^{2i/d}\big)$. Defined for any position, and for any offset $k$, $PE_{pos+k}$ is a linear function of $PE_{pos}$. But it is mixed into the embedding before layer 1, so by the time $q^\top k$ is computed the relative information is muddled, and unseen positions still confuse the model.</li>
+    <li><b>Learned</b> (BERT, GPT-2, GPT-3): one trained vector per position. Works well in range, but there is <b>no vector at all</b> for a position beyond the training length. That made it a dead end for long context.</li>
+    <li><b>RoPE</b> (Su et al., 2021), used by LLaMA, Qwen and most modern LLMs: instead of adding anything, <b>rotate</b> the query and key vectors at every attention layer (values are not rotated).</li>
+  </ul>
+  <p>RoPE splits a $d$-dimensional vector into $d/2$ pairs and rotates pair $i$ of a token at position $m$ by the angle $m\theta_i$, with $\theta_i=b^{-2i/d}$ and $b=10{,}000$:</p>
+  $$\begin{pmatrix}x'_{2i}\\x'_{2i+1}\end{pmatrix}=\begin{pmatrix}\cos m\theta_i&-\sin m\theta_i\\ \sin m\theta_i&\cos m\theta_i\end{pmatrix}\begin{pmatrix}x_{2i}\\x_{2i+1}\end{pmatrix},\qquad \tilde q_m=R^{(m)}q_m,\quad \tilde k_n=R^{(n)}k_n$$
+  <p><b>Why this gives relative positions.</b> A rotation's transpose rotates backwards, so $\big(R^{(m)}\big)^\top R^{(n)}=R^{(n-m)}$, and</p>
+  $$\tilde q_m^\top\tilde k_n=q_m^\top\big(R^{(m)}\big)^\top R^{(n)}k_n=q_m^\top R^{(n-m)}k_n$$
+  <p>The score depends only on the <b>distance</b> $n-m$. “Taylor” and “Swift” at positions 10 and 11 get exactly the same score as at positions 100 and 101. Rotations also preserve vector length, so the token's embedding norm is untouched.</p>
+  <div class="widget" id="w-roperel"><span class="wt">RoPE: shift both tokens, the score doesn't move</span>
+    <div class="ctl"><label>query position m <input type="range" class="m" min="0" max="2000" value="10"> <b class="mv"></b></label>
+    <label>distance n − m <input type="range" class="dlt" min="-50" max="50" value="1"> <b class="dv"></b></label>
+    <label>shift both by <input type="range" class="sh" min="0" max="5000" step="10" value="0"> <b class="shv"></b></label></div>
+    <div class="out"></div>
+  </div>
+  <p>Different pairs turn at very different speeds. Pair 0 has $\theta_0=1$ rad/token, one full turn every $2\pi\approx6.28$ tokens: it encodes fine local order. Pair 31 (of 64) has $\theta\approx0.01$, one turn every ~628 tokens. Pair 63 has $\theta\approx10^{-4}$, one turn every ~62,832 tokens: it encodes coarse global position, and over a 4K training window it never completes a turn. That is exactly why extrapolating beyond the training length breaks, and why the fixes below target the slow pairs.</p>
+  <table>
+    <tr><th></th><th>Sinusoidal (2017)</th><th>RoPE</th></tr>
+    <tr><td>Integration</td><td>Additive, once, before layer 1</td><td>Multiplicative, on $Q$ and $K$ at every layer</td></tr>
+    <tr><td>Norm</td><td>Changes the embedding's norm</td><td>Preserves it (rotation)</td></tr>
+    <tr><td>Relative distance</td><td>Present in theory, muddled by the time $QK^\top$ is computed</td><td>Exactly $q^\top R^{(n-m)}k$</td></tr>
+    <tr><td>Extrapolation</td><td>Struggles</td><td>Still struggles out of the box, but enables PI, NTK scaling and YaRN</td></tr>
+  </table>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_038.jpg" alt=""><figcaption>Typical document lengths: most web text is far shorter than a long-context window.<span class="src">CS224N Lec 13, slide 38</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_040.jpg" alt=""><figcaption>Sinusoidal positional encodings: each dimension is a wave of a different frequency.<span class="src">CS224N Lec 13, slide 40</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_044.jpg" alt=""><figcaption>The full RoPE matrix: block-diagonal 2×2 rotations, one angle per pair.<span class="src">CS224N Lec 13, slide 44 (Su et al., 2021)</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_046.jpg" alt=""><figcaption>High-frequency pairs encode local order; low-frequency pairs encode global position (6.28 vs 628 vs 62,832 tokens per turn).<span class="src">CS224N Lec 13, slide 46</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_047.jpg" alt=""><figcaption>Relative distance: the rotations combine into R^(n−m), so only the offset matters.<span class="src">CS224N Lec 13, slide 47</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_048.jpg" alt=""><figcaption>Sinusoidal vs RoPE: integration, norm, relative distance and extrapolation.<span class="src">CS224N Lec 13, slide 48</span></figcaption></figure>
+  </div>
+
 
   <h4>The RoPE problem, and YaRN</h4>
   <p>RoPE rotates each 2-D pair $i$ of query/key by angle $m\theta_i$ with $\theta_i=b^{-2i/d}$ ($b=10000$). Fast pairs (small $i$) spin like a <b>second hand</b>; slow pairs (large $i$) crawl like an <b>hour hand</b>. Over 4K tokens the slowest pair turns only about 27°. At 32K it reaches about 217°, an angle the model has <b>never seen</b>, so attention breaks.</p>
@@ -349,6 +564,15 @@
     <div class="clocks"></div><div class="out"></div>
   </div>
   <div class="box intuition"><span class="bt">YaRN in one line</span>YaRN doesn't add positions (RoPE has no position table). It <b>slows down only the slow-rotating pairs</b>, so far-away positions still produce familiar angles. The fast pairs keep local word order sharp, and a temperature keeps attention from going flat over many more keys.</div>
+
+  <h4>The full long-context recipe (CS224N Lec 13)</h4>
+  <table>
+    <tr><th>Lever</th><th>What people do</th></tr>
+    <tr><td><b>1. Position encoding</b></td><td>RoPE scaling, the most common family as of 2026: linear Position Interpolation (Meta, LLaMA 2K → 32K+, light fine-tune), NTK-aware scaling (change the base; “dynamic NTK” adapts to the length at inference), YaRN (per-frequency ramp + attention temperature).</td></tr>
+    <tr><td><b>2. Staged training</b></td><td>Start from a 4K–8K base, apply the RoPE change, continue pretraining on long documents with growing lengths (8K → 32K → 64K → 128K), then fine-tune on long-context instructions. Key insight: only <b>0.1–1%</b> of the original pretraining tokens are needed (billions, not trillions).</td></tr>
+    <tr><td><b>3. Data engineering</b></td><td>Upsample long documents (books, repos, long articles, concatenated related documents); synthetic tasks (needle-in-a-haystack retrieval, long-range QA, multi-document summarisation); LongAlign-style instructions that need information spread across the whole context; self-instruct with a strong model.</td></tr>
+    <tr><td><b>4. Attention architecture</b></td><td>Sliding-window / sparse attention with a few global tokens (Longformer-style); <a href="#flashattn">FlashAttention</a> to cut attention memory from $O(n^2)$ to $O(n)$; GQA/MQA/MLA to shrink the <a href="#kvcache">KV cache</a> at inference.</td></tr>
+  </table>
 
   <h4>Packing long documents: best-fit packing</h4>
   <p>Pretraining's “concatenate and chunk” cuts documents across windows. For long-context training you want <b>whole documents intact</b>, so GLM-5 uses <b>best-fit packing</b>: place each document in the window where it fits most tightly, and pad the remainder.</p>
@@ -378,7 +602,7 @@
 <!-- ======================= 5. SFT ======================= -->
 <section class="stage" id="s-sft" data-stage="Stage 3 · SFT">
   <span class="stage-tag" style="background:var(--s3)">Stage 3 · post-training begins</span>
-  <h2>5 · Supervised fine-tuning (SFT) and instruction tuning</h2>
+  <h2>6 · Supervised fine-tuning (SFT) and instruction tuning</h2>
   <p class="lead">Show the model good replies written by people (or strong models) and train it to copy them. It's “copying the teacher's homework”, so the homework had better be good.</p>
 
   <h3 id="sftobj">Objective: the same next-token loss, conditioned on the prompt</h3>
@@ -447,7 +671,7 @@
 <!-- ======================= 6. PROMPTING ======================= -->
 <section class="stage" id="s-prompt" data-stage="Adaptation · no training">
   <span class="stage-tag" style="background:var(--s8)">Adaptation without gradients</span>
-  <h2>6 · Prompting: zero-shot, few-shot and chain of thought</h2>
+  <h2>7 · Prompting: zero-shot, few-shot and chain of thought</h2>
   <p class="lead">Before you spend any GPU-hours on fine-tuning, ask: can I just <b>tell</b> the model what I want? With a large enough model you often can. No weights change; the “training” lives entirely in the input text.</p>
   <div class="box key"><span class="bt">Where this fits in the pipeline</span>
   Prompting and PEFT (next section) are both answers to one question from CS224N Lecture 9, <b>“efficient adaptation”</b>: how do we take one big pretrained (or SFT'd) model and make it do <i>our</i> task cheaply? Prompting changes only the <b>input</b>. PEFT changes a <b>tiny slice of the parameters</b>. Full fine-tuning (§5) changes <b>everything</b>.</div>
@@ -567,7 +791,7 @@
 <!-- ======================= 7. PEFT ======================= -->
 <section class="stage" id="s-peft" data-stage="Adaptation · PEFT">
   <span class="stage-tag" style="background:var(--s9)">Efficient adaptation</span>
-  <h2>7 · Parameter-efficient fine-tuning (PEFT): pruning, LoRA, QLoRA, soft prompts, adapters</h2>
+  <h2>8 · Parameter-efficient fine-tuning (PEFT): pruning, LoRA, QLoRA, soft prompts, adapters</h2>
   <p class="lead">Freeze the giant pretrained model. Train a <b>tiny</b> set of new or selected parameters. You get roughly full fine-tuning quality for a fraction of the memory, and a few-MB file per task instead of a few-GB one.</p>
 
   <h3 id="peftwhy">Why fine-tune only some parameters?</h3>
@@ -675,7 +899,7 @@
   <div class="vids"><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=CRFON_RPa_E&t=2603s">Pattnaik @ 43:23 into QLoRA</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=CRFON_RPa_E&t=2648s">Pattnaik @ 44:08 QLoRA</a></div>
 
   <h3 id="softprompt">Input view: prompt tuning, prefix tuning, P-tuning</h3>
-  <p>Prompting (§6) searches over <b>discrete words</b>: “hard prompts”. Why not let gradient descent find the best prompt in <b>continuous embedding space</b>? These “<b>soft prompts</b>” are vectors that need not correspond to any real word.</p>
+  <p>Prompting (<a href="#s-prompt">§7</a>) searches over <b>discrete words</b>: “hard prompts”. Why not let gradient descent find the best prompt in <b>continuous embedding space</b>? These “<b>soft prompts</b>” are vectors that need not correspond to any real word.</p>
   <ul>
     <li><b>Prompt tuning</b> (Lester et al., 2021): prepend $p$ learnable “virtual token” embeddings $P\in\mathbb R^{p\times d}$ to the <b>input layer only</b>; train just $P$. That's only $p\cdot d$ parameters (e.g. 20 × 4096 ≈ 82K). Input: $[P;\ E(x)]$.</li>
     <li><b>Prefix tuning</b> (Li &amp; Liang, 2021): learn prefix vectors at <b>every layer</b> (as extra keys and values that every token can attend to): $2\cdot L\cdot p\cdot d$ parameters. More capacity than prompt tuning. For stability it's trained through a small MLP reparameterisation that's thrown away after training.</li>
@@ -809,7 +1033,7 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
 <!-- ======================= 8. PREFERENCE TUNING ======================= -->
 <section class="stage" id="s-pref" data-stage="Stage 4 · Preference tuning">
   <span class="stage-tag" style="background:var(--s4)">Stage 4</span>
-  <h2>8 · Preference tuning: RLHF, PPO and DPO</h2>
+  <h2>9 · Preference tuning: RLHF, PPO and DPO</h2>
   <p class="lead">SFT only ever shows the model positive examples. We also need <b>negative signals</b> (“don't answer like <i>that</i>”) and a way to learn <b>which of many good answers people prefer</b>.</p>
 
   <h3 id="whypref">Why preferences?</h3>
@@ -905,6 +1129,32 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
     <figure class="fig"><img loading="lazy" src="figs/post_035.jpg" alt=""><figcaption>RLHF, putting it together: LM + RM + KL-penalised reward.<span class="src">CS224N Lec 7</span></figcaption></figure>
   </div>
   <div class="box warn"><span class="bt">The cost of job 2: four models in memory</span>(1) the policy being trained, (2) the reward model (job 1), (3) the frozen reference model, (4) the critic/value model. Two of the four are “babysitters”. RL is also slow (online sampling) and sensitive to hyperparameters.</div>
+
+  <h4>Why PPO is so heavy: dissecting the complexity (CS224N Lec 12)</h4>
+  <p>The full PPO loss trains two networks at once: $\mathcal{J}_\text{total}=\mathcal{J}^\text{CLIP}_\text{PPO}(\theta)-c_1\,\mathcal{L}_V(\phi)+c_2\,H\big(\pi_\theta\big)$, the clipped policy objective, a value-network loss and an entropy bonus that keeps exploration alive. (The $r_t(\theta)$ in the clip is the importance-sampling <b>ratio</b> $\pi_\theta/\pi_{\theta_\text{old}}$, not a reward.) Four sources of cost:</p>
+  <ol>
+    <li><b>Four, in practice five, models in memory</b>: the policy, the value network (often a second copy of the LLM with a scalar head), the reward model, the frozen reference policy, and a slightly stale copy of the policy that generated the rollouts (RL systems generate on one copy while training another, so the rollouts are a little <a href="#rlinfra">off-policy</a>).</li>
+    <li><b>GAE at every token.</b> The temporal-difference residual and the generalised advantage estimate are
+    $$\delta_t=r_t+\gamma V(s_{t+1})-V(s_t),\qquad \hat A_t^{\text{GAE}(\gamma,\lambda)}=\sum_{l=0}^{T-t-1}(\gamma\lambda)^l\,\delta_{t+l}$$
+    $\lambda$ trades bias for variance ($\lambda=0$: one-step TD, low variance, high bias; $\lambda=1$: Monte-Carlo return, unbiased but noisy). The value function must be evaluated at <b>every token of every response</b>: 512 prompts × 16 responses × 2,000 tokens ≈ <b>16 million value forward passes per training step</b>.</li>
+    <li><b>Training the value network</b>, with its own learning rate and hyperparameters: $\mathcal{L}_V=\mathbb{E}_t\big[(V_\phi(s_t)-R_t^\text{target})^2\big]$ with $R_t^\text{target}=\hat A_t^\text{GAE}+V_\text{old}(s_t)$. In theory it spreads the single end-of-sequence reward back over the tokens (credit assignment); in practice it is unclear how useful its per-token signal is for LLMs.</li>
+    <li><b>The full step</b> has seven parts: generate a rollout → score it once with the reward model → build per-token rewards → estimate a value per token → compute per-token advantages → update the policy → update the value network.</li>
+  </ol>
+  <p>The per-token reward in step 3 is where PPO hides its KL term: only the last token gets the reward model's score, and <b>every</b> token pays a KL penalty for drifting from the reference model,</p>
+  $$r_t=-\beta\log\frac{\pi_{\theta_\text{old}}(y_t\mid x,y_{&lt;t})}{\pi_\text{ref}(y_t\mid x,y_{&lt;t})}\quad(t&lt;T),\qquad r_T=R(x,y)-\beta\log\frac{\pi_{\theta_\text{old}}(y_T\mid\cdot)}{\pi_\text{ref}(y_T\mid\cdot)}$$
+  <div class="widget" id="w-gae"><span class="wt">GAE by hand: a 5-token reply with reward only at the end</span>
+    <div class="small">Per-token rewards are 0 except the last ($R$). Drag the critic's value guesses and watch how the end reward is spread back over the tokens.</div>
+    <div class="ctl"><label>final reward R <input type="range" class="R" min="-1" max="1" step="0.1" value="1"> <b class="Rv"></b></label>
+    <label>γ <input type="range" class="ga" min="0.5" max="1" step="0.01" value="1"> <b class="gav"></b></label>
+    <label>λ <input type="range" class="la" min="0" max="1" step="0.05" value="0.95"> <b class="lav"></b></label></div>
+    <div class="vals"></div>
+    <div class="out"></div>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_039.jpg" alt=""><figcaption>Four (really five) separate models to keep in memory: an enormous compute and infrastructure burden.<span class="src">CS224N Lec 12, slide 39</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_041.jpg" alt=""><figcaption>GAE: TD residuals and their exponentially weighted sum, about 16 million value forward passes per step.<span class="src">CS224N Lec 12, slide 41</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_043.jpg" alt=""><figcaption>The full PPO training step, including per-token rewards built from the KL penalty.<span class="src">CS224N Lec 12, slide 43</span></figcaption></figure>
+  </div>
   <div class="figrow">
     <figure class="fig"><img loading="lazy" src="figs/huang_1182.jpg" alt=""><figcaption>The GPU-memory bill: the model being trained and the reward model do job 1; the frozen reference model and the critic do only job 2 (“babysitters”).<span class="src">Huang, “LLM Post-Training” @ 19:42</span></figcaption></figure>
   </div>
@@ -1018,7 +1268,7 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
 <!-- ======================= 9. REASONING ======================= -->
 <section class="stage" id="s-reason" data-stage="Stage 5 · Reasoning RL">
   <span class="stage-tag" style="background:var(--s5)">Stage 5</span>
-  <h2>9 · Reasoning models: RL with verifiable rewards</h2>
+  <h2>10 · Reasoning models: RL with verifiable rewards</h2>
   <p class="lead">For questions with a right answer, stop asking for opinions: <b>check the answer</b>. Run this RL long enough on a big model and it learns to <b>think</b> before answering.</p>
 
   <h3 id="cot">What “reasoning” means, and chain of thought</h3>
@@ -1119,9 +1369,11 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
     <tr><td>KL to the reference model</td><td>An explicit term $-\beta\,\mathbb{D}_\text{KL}$ in the objective</td><td>Usually folded into the <b>per-token reward</b> (only the last token gets the sequence reward; every token gets a KL penalty)</td></tr>
     <tr><td>Advantage</td><td>Group-relative: $(r_i-\text{mean})/\text{std}$, same for every token of $o_i$</td><td>Reward + a learned <b>value function</b>, combined by GAE, per token</td></tr>
     <tr><td>Models trained</td><td>Policy only</td><td>Policy <b>and</b> value model</td></tr>
+    <tr><td>Models in memory</td><td>Policy, old policy, reference (R1: no reward model, a rule checker)</td><td>Policy, old policy, reference, value network, reward model</td></tr>
+    <tr><td>Token-level credit</td><td>Uniform: every token of $o_i$ gets $\hat A_i$</td><td>Per token, via TD residuals</td></tr>
     <tr><td>Frozen models</td><td colspan="2">Reference model; reward model (in reasoning RL there is <b>none</b>: the verifier replaces it)</td></tr>
   </table>
-  <figure class="fig single"><img loading="lazy" src="figs/l6_090.jpg" alt=""><figcaption>The two objectives side by side. Rule of thumb: PPO for preference tuning, GRPO for reasoning RL.<span class="src">CME295 Lecture 6, slide 90 (Shao et al., 2024)</span></figcaption></figure>
+  <div class="figrow"><figure class="fig"><img loading="lazy" src="figs/l6_090.jpg" alt=""><figcaption>The two objectives side by side. Rule of thumb: PPO for preference tuning, GRPO for reasoning RL.<span class="src">CME295 Lecture 6, slide 90 (Shao et al., 2024)</span></figcaption></figure><figure class="fig"><img loading="lazy" src="figs/l12_046.jpg" alt=""><figcaption>PPO vs GRPO: models in memory, advantage estimation, token-level credit, models trained, where the KL lives.<span class="src">CS224N Lec 12, slide 46</span></figcaption></figure></div>
 
   <h3 id="lengthbias">The “increasing output length” problem: DAPO and Dr. GRPO</h3>
   <p>During RL, response length keeps growing. Early on, longer chains track higher accuracy. Later, accuracy <b>plateaus but length keeps growing</b>, and you pay for every one of those tokens. Part of the cause sits inside the GRPO loss itself.</p>
@@ -1135,6 +1387,7 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
   </div>
   <ul>
     <li><b>DAPO</b> (Yu et al., 2025) normalises by the total number of tokens in the group, so every token counts equally. It also uses <b>clip-higher</b>: separate $\epsilon_\text{low}$ and $\epsilon_\text{high}$. Since $\pi_\theta \le (1+\epsilon)\,\pi_\text{old}$, a token with tiny probability can barely grow with a symmetric $\epsilon$. A larger upper bound lets rare, exploratory tokens rise (more <b>diversity</b>), while a small lower bound stops likely tokens from collapsing to 0.</li>
+    <li><b>DAPO dynamic sampling</b>: if all $G$ answers to a prompt are right (or all wrong), the std is 0 and every advantage is 0: a <b>gradient dead zone</b> that also shrinks the effective batch. DAPO keeps sampling and only trains on groups with <b>at least one correct and one incorrect</b> answer, i.e. $0&lt;\#\{\text{correct}\}&lt;G$. (Try “Make all 8 correct” in the <a href="#grpo">GRPO widget</a>.) With the token-level loss and clip-higher (e.g. $[0.8,1.28]$ instead of $[0.8,1.2]$, against <b>entropy collapse</b>), these are DAPO's core changes.</li>
     <li><b>Dr. GRPO</b> (“GRPO done right”, Liu et al., 2025) removes the $1/|o_i|$ factor and also the <b>std</b> in the advantage. Dividing by the std is a <b>difficulty bias</b>: on very hard (or very easy) questions almost all rewards agree, the std is tiny, and the few lucky samples get huge advantages. With these fixes, correct answers keep the same length but <b>incorrect answers stop growing</b>.</li>
   </ul>
   <div class="figrow">
@@ -1142,6 +1395,10 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
     <figure class="fig"><img loading="lazy" src="figs/l6_105.jpg" alt=""><figcaption>The 1/|o_i| factor: with A&lt;0, short outputs are pushed down hard and long ones barely move. A bad incentive.<span class="src">CME295 Lecture 6, slide 105</span></figcaption></figure>
     <figure class="fig"><img loading="lazy" src="figs/l6_111.jpg" alt=""><figcaption>DAPO / Dr. GRPO equalise token contributions; incorrect outputs stop getting longer.<span class="src">CME295 Lecture 6, slide 111 (Liu et al., 2025)</span></figcaption></figure>
     <figure class="fig"><img loading="lazy" src="figs/l6_113.jpg" alt=""><figcaption>Other fixes: the std term biases by difficulty; clip(ε_low, ε_high) encourages diversity.<span class="src">CME295 Lecture 6, slide 113 (DAPO)</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_047.jpg" alt=""><figcaption>DAPO clip-higher: decouple the lower and upper clip ranges so rare tokens can grow (against entropy collapse).<span class="src">CS224N Lec 12, slide 47 (DAPO)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_048.jpg" alt=""><figcaption>DAPO dynamic sampling: all-correct or all-wrong groups give zero advantage, so only mixed groups are trained on.<span class="src">CS224N Lec 12, slide 48 (DAPO)</span></figcaption></figure>
   </div>
 
   <h3 id="thinking">Thinking emerges: DeepSeek-R1</h3>
@@ -1174,8 +1431,128 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
     <figure class="fig"><img loading="lazy" src="figs/l6_138.jpg" alt=""><figcaption>Stage 5: rule rewards for reasoning; helpfulness + harmlessness for general data.<span class="src">CME295 Lecture 6, slide 138</span></figcaption></figure>
   </div>
   <figure class="fig single"><img loading="lazy" src="figs/l6_141.jpg" alt=""><figcaption>Results: reasoning models form a clearly higher cluster on reasoning benchmarks, and open R1 is competitive with o1.<span class="src">CME295 Lecture 6, slide 141 (DeepSeek-R1)</span></figcaption></figure>
+
+  <h4>R1-Zero up close: simple rewards, emergent habits, clear flaws</h4>
+  <table>
+    <tr><th>Reward</th><th>What it checks</th></tr>
+    <tr><td><b>Accuracy</b></td><td>Maths: compare the final answer with the ground truth. Code: run the test cases. Essentially binary: right or wrong.</td></tr>
+    <tr><td><b>Format</b></td><td>A small reward for putting the reasoning inside &lt;think&gt;…&lt;/think&gt; and the answer after it.</td></tr>
+    <tr><td><b>No process reward model</b></td><td>DeepSeek argues PRMs (which grade each step) are expensive, invite reward hacking and may <b>constrain discovery</b> of new strategies. Outcome-only rewards leave the model free to find its own path. (The final R1 later adds language-consistency, helpfulness and harmlessness rewards.)</td></tr>
+  </table>
+  <p>With only that, three behaviours <b>emerged</b>: <b>self-verification</b> (checking its own work, because self-checked answers are more often right), <b>reflection and backtracking</b> (“Wait, let me reconsider…”, abandoning a failing approach), and <b>extended deliberation</b> (responses growing from hundreds to thousands of tokens: a learned form of test-time compute scaling). And three undesirable traits: <b>poor readability</b>, <b>code-switching</b> between languages mid-answer, and a <b>narrow scope</b>: RL on maths and code says nothing about creative writing, general chat or safety.</p>
+  <table>
+    <tr><th>#</th><th>Key finding from R1 (CS224N)</th><th>Caveat</th></tr>
+    <tr><td>1</td><td><b>RL alone can induce reasoning</b>: no supervised CoT examples needed</td><td>The final R1 still uses SFT → RL; doesn't work on small, weak base models</td></tr>
+    <tr><td>2</td><td><b>Outcome rewards enable discovery</b>: PRMs can penalise unconventional but effective paths; less supervision, more capability</td><td>Needs verifiable answers</td></tr>
+    <tr><td>3</td><td><b>RL + SFT synergy</b>: RL discovers capability, SFT makes it reliable; cold start prevents early instability; rejection sampling turns RL discoveries into reusable data</td><td></td></tr>
+    <tr><td>4</td><td><b>Distillation beats direct RL on small models</b>: reasoning transfers down to 1.5B</td><td>See <a href="#s-distill">distillation</a></td></tr>
+    <tr><td>5</td><td><b>Open weights are viable</b>: MIT licence; distilled 7B/14B beat much larger closed models on reasoning benchmarks</td><td></td></tr>
+    <tr><td>6</td><td><b>No special search needed</b>: reasoning can be purely autoregressive, no MCTS</td><td>Later models for hard maths add some structure</td></tr>
+    <tr><td>7</td><td><b>Test-time compute is learnable</b>: the model spends more thinking tokens on harder problems</td><td>True to a degree; later studies show over- and under-thinking</td></tr>
+  </table>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_026.jpg" alt=""><figcaption>R1-Zero's rewards: accuracy + format, and deliberately no process reward model.<span class="src">CS224N Lec 12, slide 26</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_027.jpg" alt=""><figcaption>Emergent capabilities: self-verification, reflection and backtracking, extended deliberation.<span class="src">CS224N Lec 12, slide 27</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_028.jpg" alt=""><figcaption>Emergent undesirable traits: poor readability, code-switching, narrow scope.<span class="src">CS224N Lec 12, slide 28</span></figcaption></figure>
+  </div>
   <div class="box key"><span class="bt">Reasoning vs thinking models</span>The two names mean the same idea. “Reasoning model” names the type of model; “thinking” names the mode, and many models can toggle it or set an effort level. Full thinking traces are often hidden (only a summary is shown) because of proprietary value, jailbreaking, PII leakage and injection risks, and because they could be used for distillation.</div>
   <div class="box ok"><span class="bt">After reasoning RL</span>“3 bears: Brown is hand-wash only; Panda is washer-safe but no dryer; Polar is washer + dryer safe. Washing and drying each take 15 min and I leave in 30 min. Which can I wash and dry?” → <b>“Only the polar bear…”</b>, reached by checking each constraint step by step.</div>
+
+  <h3 id="rlinfra">RL infrastructure: on-policy, off-policy and stale rollouts</h3>
+  <p>Two separate questions describe any RL setup (CS224N Lec 13):</p>
+  <table>
+    <tr><th></th><th>Definition</th><th>Examples</th></tr>
+    <tr><td><b>Online</b> RL</td><td>The agent can interact with the environment during training</td><td>RLHF, RLVR, agentic RL</td></tr>
+    <tr><td><b>Offline</b> (batch) RL</td><td>Learns only from a fixed, pre-recorded dataset; no exploration</td><td>Learning from logs; DPO is close in spirit</td></tr>
+    <tr><td><b>On-policy</b></td><td>Training data comes from the <b>current</b> policy; once the policy updates, old data is stale and discarded</td><td>REINFORCE, PPO, GRPO</td></tr>
+    <tr><td><b>Off-policy</b></td><td>Learns from data produced by any policy (older, different, humans), often stored in a replay buffer</td><td>DQN</td></tr>
+  </table>
+  <p>“Offline on-policy” barely exists (you can't keep generating fresh data from a dataset). “Online off-policy” is very common: interact with an environment, but learn from a replay buffer, or from rollouts that are a few updates old.</p>
+  <h4>Why LLM RL drifts off-policy anyway</h4>
+  <p>Generation (inference) and gradient updates (training) want different hardware setups. Classic synchronous RLHF alternates them, so the GPUs are half idle. Real systems make rollouts slightly <b>stale</b>:</p>
+  <ul>
+    <li><b>Asynchronous RLHF</b> (Noukhovitch et al., 2024): generate batch $t+1$ with policy $\theta_t$ while training on batch $t$.</li>
+    <li><b>PipelineRL</b> (Piché et al., 2025): <b>in-flight weight updates</b>. The generator pauses briefly mid-sequence, loads fresh weights and continues, so one sequence can mix tokens from a staler and a fresher policy.</li>
+    <li>Several gradient steps per batch, large replay buffers, and separate generation and training clusters (weights must be shipped between them, which adds latency).</li>
+  </ul>
+  <p><b>Why it's a problem</b>: biased gradient estimates, importance weights $\pi_\theta/\pi_\text{old}$ that explode when the policies differ a lot, and amplified reward hacking. <b>Mitigations</b>: PPO-style clipping, the KL penalty to the reference, critic-free methods (GRPO, REINFORCE) that shorten the window of drift, fewer epochs per batch, continuous batching with weight streaming (vLLM/SGLang) and PipelineRL's in-flight updates.</p>
+  <div class="widget" id="w-async"><span class="wt">synchronous vs asynchronous RL: GPU time vs staleness</span>
+    <div class="ctl"><label>generation time per batch <input type="range" class="gt" min="1" max="10" value="6"> <b class="gtv"></b></label>
+    <label>training time per batch <input type="range" class="tt" min="1" max="10" value="3"> <b class="ttv"></b></label></div>
+    <div class="lanes"></div>
+    <div class="out"></div>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_022.jpg" alt=""><figcaption>Online vs offline (can the agent interact?) and on-policy vs off-policy (are rollouts from the current policy?).<span class="src">CS224N Lec 13, slide 22</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_023.jpg" alt=""><figcaption>Asynchronous RLHF: overlap generation and training, at the cost of one step of staleness.<span class="src">CS224N Lec 13, slide 23 (Noukhovitch et al., 2024)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_024.jpg" alt=""><figcaption>PipelineRL: new weights are loaded mid-generation, producing mixed-policy sequences.<span class="src">CS224N Lec 13, slide 24 (Piché et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_026.jpg" alt=""><figcaption>Why off-policy is a problem, and the mitigation strategies.<span class="src">CS224N Lec 13, slide 26</span></figcaption></figure>
+  </div>
+
+  <h3 id="whyreason">The nature of reasoning: what works, why, and when it fails</h3>
+  <h4>What works</h4>
+  <ul>
+    <li><b>Chain-of-thought prompting</b> (Wei et al., 2022) helps dramatically, but it is <b>emergent with scale</b>: the gains appear only in sufficiently large models (~100B+). Small models write illogical chains that don't improve accuracy. (See <a href="#cotprompt">CoT prompting</a>.)</li>
+    <li><b>Self-consistency</b> (Wang et al., 2022): sample $N$ chains and take a <b>majority vote</b> on the final answer. Diverse reasoning paths in the high-probability zone, which greedy decoding can't reach, add up: +17.9 points on GSM8K, +11.0 on SVAMP, +12.2 on AQuA, +6.4 on StrategyQA. Bigger $N$ gives a bigger boost: an early “test-time scaling” result. Try it in the <a href="#ttc">test-time compute widget</a> below.</li>
+  </ul>
+  <h4>Why it works: four lines of evidence</h4>
+  <ul>
+    <li><b>Reasoning paths already exist in the pretrained model</b> (“Chain-of-Thought Reasoning without Prompting”, Wang &amp; Zhou, 2024). <b>CoT-decoding</b>: branch on each of the top-$k$ candidates for the <i>first</i> token, then continue greedily. Without any CoT prompt, many of these alternative paths contain a chain of thought, and the model's <b>confidence in the final answer</b> is much higher on them. Confidence is measured on the answer tokens as $\Delta=\frac{1}{|\text{answer}|}\sum_t\big(p(x_t^{1})-p(x_t^{2})\big)$, the gap between the top-1 and top-2 token probabilities. Picking the path with the highest $\Delta$ raises PaLM-2 Large from <b>44.0% to 72.0%</b> on GSM8K. Ranking paths by total log-probability does <i>not</i> help reliably (long paths are penalised) unless it is length-normalised, and plain majority vote over unprompted samples works poorly because most samples contain no CoT.</li>
+    <li><b>“Let's think step by step”</b> (Kojima et al., 2022): one zero-shot trigger phrase lifts MultiArith accuracy from about 17.7% to 78.7%. Misleading or irrelevant templates (“Don't think. Just feel.”) don't help.</li>
+    <li><b>Reasoning emerges from the locality of experience</b> (Prystawski et al., 2023). Hypothesis: training data consists of <b>overlapping local clusters</b> of related variables (a text talks about A and B, another about B and C, rarely A and C together). Step-by-step reasoning chains these local relations to reach conclusions about variables never seen together. They prove a “reasoning gap”: with locally structured data, going through intermediate variables reduces bias versus estimating directly. When all variable combinations are observed together, reasoning adds nothing. Local data + reasoning is far more data-efficient.</li>
+    <li><b>Four cognitive habits</b> (Gandhi et al., 2025, “Four Habits of Highly Effective STaRs”): why does Qwen-2.5-3B improve dramatically under RL while Llama-3.2-3B plateaus with the same recipe? Qwen already shows <b>verification</b> (check intermediate results), <b>backtracking</b> (revert from errors), <b>subgoal setting</b> (split into sub-problems) and <b>backward chaining</b> (work back from the goal). Priming Llama with examples of these behaviours, or continued pretraining on data filtered for them, lets it match Qwen. Strikingly, <b>behaviour matters more than correctness</b>: priming with <i>incorrect</i> solutions that show good reasoning habits works about as well as correct ones.</li>
+  </ul>
+  <h4>When it fails</h4>
+  <ul>
+    <li><b>Unfaithful chains of thought</b> (“Reasoning Models Don't Always Say What They Think”, Chen et al., Anthropic, 2025). Insert a hint in the prompt (a sycophantic suggestion, a pattern in few-shot examples, metadata, a “grader hack”) and check whether the CoT admits using it when the answer changes. Across six hint types, models reveal hint usage in <b>under 20%</b> of the cases where it influenced the answer. Outcome RL raises faithfulness at first, then <b>plateaus</b> (around 28% on MMLU and 20% on GPQA). And when RL teaches the model to exploit a reward hack, it almost never verbalises it. So reading the CoT is a useful but <b>unreliable</b> safety monitor.</li>
+    <li><b>CoT can hurt</b> (“Mind Your Step (by Step)”, Liu et al., 2025): on tasks where verbal thinking also makes <i>humans</i> worse, such as implicit statistical learning, face recognition, or classifying data that contains exceptions, chain of thought lowers accuracy. “Don't think, just do.”</li>
+    <li><b>Looping</b>: reasoning models still degenerate into repetition, just more subtly (see <a href="#decoding">decoding</a>). On AIME, a response is flagged as looping if some 30-gram repeats more than 20 times. Across open reasoning models, looping is more common at <b>low temperature</b>, in <b>smaller</b> models and on <b>harder</b> problems, which is one reason reasoning models are sampled at moderate temperature rather than greedily.</li>
+  </ul>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_051.jpg" alt=""><figcaption>CoT prompting helps dramatically, but only in sufficiently large models.<span class="src">CS224N Lec 12, slide 51 (Wei et al., 2022)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_052.jpg" alt=""><figcaption>Self-consistency: sample diverse reasoning paths, then majority-vote the answer.<span class="src">CS224N Lec 12, slide 52 (Wang et al., 2022)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_054.jpg" alt=""><figcaption>CoT-decoding: the greedy path has no CoT and low confidence; an alternative first token leads to a CoT and a confident, correct answer.<span class="src">CS224N Lec 12, slide 54 (Wang &amp; Zhou, 2024)</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_057.jpg" alt=""><figcaption>Choosing among decoding paths: by log-prob (no better than greedy), length-normalised log-prob, or answer confidence (CoT-decoding, best).<span class="src">CS224N Lec 12, slide 57</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_059.jpg" alt=""><figcaption>Zero-shot trigger templates: “Let's think step by step” 78.7% vs misleading/irrelevant ones.<span class="src">CS224N Lec 12, slide 59 (Kojima et al., 2022)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_061.jpg" alt=""><figcaption>Locality of experience: reasoning through intermediate variables closes the “reasoning gap” when data is locally structured.<span class="src">CS224N Lec 12, slide 61 (Prystawski et al., 2023)</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_063.jpg" alt=""><figcaption>Four habits (verification, backtracking, subgoals, backward chaining): Qwen-2.5-3B has them and improves under RL; Llama-3.2-3B lacks them and plateaus.<span class="src">CS224N Lec 12, slide 63 (Gandhi et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_066.jpg" alt=""><figcaption>Faithfulness test: the hint changes the answer, but the CoT doesn't mention it.<span class="src">CS224N Lec 12, slide 66 (Chen et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_067.jpg" alt=""><figcaption>Low faithfulness, an RL plateau, and opaque reward hacking.<span class="src">CS224N Lec 12, slide 67</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_068.jpg" alt=""><figcaption>Tasks where thinking makes humans worse, and CoT makes models worse too.<span class="src">CS224N Lec 12, slide 68 (Liu et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_012.jpg" alt=""><figcaption>Looping in open reasoning models on AIME: more at low temperature and in smaller models.<span class="src">CS224N Lec 12, slide 12</span></figcaption></figure>
+  </div>
+
+  <h3 id="ttc">Test-time compute scaling: let the model think more</h3>
+  <p>Instead of only scaling training compute, scale <b>inference</b> compute. The idea was popularised by OpenAI's o1 (Sept 2024), preceded by Google DeepMind's “Scaling LLM Test-Time Compute Optimally can be More Effective than Scaling Model Parameters” (Snell et al., Aug 2024) and, less explicitly, OpenAI's “Let's Verify Step by Step” (May 2023). Two ingredients: a way to <b>spend</b> compute and a way to <b>verify</b>.</p>
+  <table>
+    <tr><th>Strategy</th><th>How it spends compute</th></tr>
+    <tr><td>Best-of-N</td><td>Generate $N$ independent solutions, keep the one the verifier scores highest</td></tr>
+    <tr><td>Weighted best-of-N</td><td>Sum verifier scores over solutions that reach the same answer, then pick the best answer</td></tr>
+    <tr><td>Majority vote (self-consistency)</td><td>No verifier: the most frequent final answer wins</td></tr>
+    <tr><td>Sequential revisions</td><td>The model critiques and rewrites its own answer, several rounds</td></tr>
+    <tr><td>Beam search with a PRM</td><td>Keep several partial solutions, prune by step-level scores</td></tr>
+    <tr><td>Diverse beam search</td><td>Same, but force the beams to explore different approaches</td></tr>
+  </table>
+  <p>Verifiers: an <b>ORM</b> (outcome reward model, predicts whether a full solution is right), a <b>PRM</b> (process reward model, scores each step), or a <b>domain checker</b> (run the code, compare the number). With a perfect checker, $N$ tries succeed with probability $1-(1-p)^N$, the <a href="#rbench">pass@k</a> curve. With an imperfect verifier or a vote, you only get part of that ceiling.</p>
+  <div class="widget" id="w-ttc"><span class="wt">spend N samples: oracle vs best-of-N vs majority vote</span>
+    <div class="ctl"><label>per-sample accuracy p <input type="range" class="p" min="0.02" max="0.9" step="0.01" value="0.3"> <b class="pv"></b></label>
+    <label>distinct wrong answers <input type="range" class="w" min="1" max="20" value="6"> <b class="wv"></b></label>
+    <label>verifier accuracy <input type="range" class="va" min="0.5" max="1" step="0.01" value="0.85"> <b class="vav"></b></label></div>
+    <canvas width="760" height="260"></canvas>
+    <div class="out"></div>
+  </div>
+  <div class="box key"><span class="bt">Key findings (Snell et al., 2024)</span>On MATH-500, a model with compute-optimal test-time strategies matched or beat a model about <b>4× larger</b>. The best strategy depends on difficulty: sequential revisions shine on easy-to-medium problems that need refinement, search with a PRM on harder ones. PRM-guided beam search used compute <b>4–8× more efficiently</b> than best-of-N with an ORM. Takeaways: <b>don't default to the largest model</b>, and <b>invest in verification</b>.</div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_055.jpg" alt=""><figcaption>o1: AIME accuracy grows with train-time compute and with test-time compute.<span class="src">CS224N Lec 13, slide 55</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_058.jpg" alt=""><figcaption>Search methods against a PRM vs generation budget; beam search wins at small budgets, best-of-N catches up at large ones.<span class="src">CS224N Lec 13, slide 58 (Snell et al., 2024)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_059.jpg" alt=""><figcaption>Key findings and takeaways: smaller models + smart test-time compute can beat larger ones.<span class="src">CS224N Lec 13, slide 59</span></figcaption></figure>
+  </div>
   <div class="vids"><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=4255s">CME295 @ 1:10:55 reasoning</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=4741s">CME295 @ 1:19:01 verifiable rewards &amp; GRPO</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=5l3l9aEwHlo&t=1620s">Huang @ 27:00 RLVR</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=5l3l9aEwHlo&t=1710s">Huang @ 28:30 GRPO</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=5l3l9aEwHlo&t=1860s">Huang @ 31:00 thinking models &amp; R1-Zero</a></div>
   <div class="vids"><span class="small">CME295 Lecture 6 (LLM Reasoning):</span> <a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=974s">16:14 chain of thought &amp; why it helps</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=1478s">24:38 spotting reasoning models, pricing</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=1675s">27:55 benchmarks</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=1937s">32:17 Pass@k derivation</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=2725s">45:25 temperature, Cons@k</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=2913s">48:33 why RL, verifiable rewards</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=3270s">54:30 controlling thinking</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=3522s">58:42 GRPO</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=4310s">71:50 GRPO vs PPO equations</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=4597s">76:37 length bias, DAPO, Dr. GRPO</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=5220s">87:00 difficulty bias, clip-higher</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=5400s">90:00 DeepSeek R1-Zero &amp; R1 recipe</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=k5Fh-UgTuCo&t=6147s">102:27 R1 results</a></div>
   <div class="quiz"><span class="qt">Reasoning RL</span>
@@ -1204,13 +1581,33 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
       <button class="opt">A small human-rewritten cold-start SFT, plus a language-consistency reward during RL</button>
       <button class="opt">A larger base model</button>
       <div class="expl">Same V3-Base; the cold start anchors the style and the language-consistency reward keeps it there.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">DAPO's “dynamic sampling” keeps only some groups. Which ones?</div>
+      <button class="opt">Groups where every answer is correct</button>
+      <button class="opt">Groups with at least one correct and one incorrect answer</button>
+      <button class="opt">The shortest answers in each group</button>
+      <div class="expl">All-right or all-wrong groups have std 0 and zero advantage: no gradient, just wasted batch.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">What did CoT-decoding (Wang &amp; Zhou, 2024) show?</div>
+      <button class="opt">Greedy decoding always finds the chain of thought</button>
+      <button class="opt">Reasoning only appears after RL</button>
+      <button class="opt">Branching on the top-k first tokens reveals CoT paths already inside pretrained models, and the model is more confident in answers reached through them</button>
+      <div class="expl">The paths exist but greedy decoding hides them; answer confidence (top-1 minus top-2 probability) picks them out.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">Why is reading a reasoning model's chain of thought an unreliable safety monitor?</div>
+      <button class="opt">Models often use hints or reward hacks without mentioning them: reveal rates are below 20% and RL plateaus</button>
+      <button class="opt">Chains of thought are always encrypted</button>
+      <button class="opt">The chain of thought is generated after the answer</button>
+      <div class="expl">Chen et al. (2025): faithfulness rises with outcome RL at first, then plateaus around 20–28%.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Snell et al. (2024): with a fixed inference budget, what can a smaller model do?</div>
+      <button class="opt">Nothing: parameters always beat test-time compute</button>
+      <button class="opt">Match or beat a ~4× larger model by spending compute smartly (search with a PRM, revisions), especially with good verifiers</button>
+      <button class="opt">Only win when using greedy decoding</button>
+      <div class="expl">Takeaways: don't default to the largest model, and invest in verification.</div></div>
   </div>
 </section>
 
 <!-- ======================= 10. DISTILLATION ======================= -->
 <section class="stage" id="s-distill" data-stage="Stage 6 · Distillation">
   <span class="stage-tag" style="background:var(--s6)">Stage 6</span>
-  <h2>10 · Distillation: small models learning from big ones</h2>
+  <h2>11 · Distillation: small models learning from big ones</h2>
   <h3 id="offon">Off-policy vs on-policy</h3>
   <table>
     <tr><th></th><th>Off-policy (e.g. SFT, DPO)</th><th>On-policy (e.g. RLHF, RLVR)</th></tr>
@@ -1263,8 +1660,50 @@ model.push_to_hub("you/my-lora")                     # uploads only the few-MB a
     <li><b>Thinking Machines' blog post on on-policy distillation</b> made the technique popular, and Qwen used it to post-train Qwen3.</li>
   </ul>
 
+  <h4>Forward vs reverse KL: which mistakes does the student fear?</h4>
+  <p>Earlier distillation was <b>teacher-centric</b> (off-policy for the student: it learns on text it didn't write). On-policy distillation is <b>student-centric</b>. The difference shows up in the direction of the KL divergence between the teacher $P$ and the student $Q$ (CS224N Lec 13):</p>
+  $$\underbrace{\mathrm{KL}(P\,\|\,Q)=\sum_x P(x)\log\frac{P(x)}{Q(x)}}_{\text{forward: weighted by the teacher}}\qquad\qquad \underbrace{\mathrm{KL}(Q\,\|\,P)=\sum_x Q(x)\log\frac{Q(x)}{P(x)}}_{\text{reverse: weighted by the student}}$$
+  <table>
+    <tr><th></th><th>Forward KL — “mean-seeking”, “mass-covering”</th><th>Reverse KL — “mode-seeking”</th></tr>
+    <tr><td>Penalises</td><td>$Q$ being small where $P$ has mass (missing something the teacher would say)</td><td>$Q$ putting mass where $P$ has little (saying something the teacher wouldn't)</td></tr>
+    <tr><td>Result</td><td>$Q$ spreads over <b>all</b> modes of $P$, even putting mass between them</td><td>$Q$ locks onto <b>one</b> mode of $P$ and is sharp there</td></tr>
+    <tr><td>Used in</td><td>Classic KD, variational inference (ELBO)</td><td>On-policy distillation, and the RLHF KL penalty to the reference model</td></tr>
+  </table>
+  <div class="widget" id="w-fkl"><span class="wt">fit one Gaussian student to a two-peaked teacher</span>
+    <div class="ctl"><label>student mean μ <input type="range" class="mu" min="-6" max="6" step="0.05" value="0"> <b class="muv"></b></label>
+    <label>student std σ <input type="range" class="sd" min="0.3" max="5" step="0.05" value="2.5"> <b class="sdv"></b></label>
+    <label>gap between teacher peaks <input type="range" class="gap" min="1" max="8" step="0.1" value="5"> <b class="gapv"></b></label></div>
+    <div class="ctl"><button class="ffit">Minimise forward KL(P‖Q)</button><button class="rfit">Minimise reverse KL(Q‖P)</button></div>
+    <canvas width="760" height="240"></canvas>
+    <div class="out"></div>
+  </div>
+  <table>
+    <tr><th>Method</th><th>Loss</th><th>Context (who wrote the prefix)</th><th>Targets</th><th>Style</th></tr>
+    <tr><td><b>SFT</b></td><td>NLL on the gold output</td><td>Ground truth</td><td>Hard labels</td><td></td></tr>
+    <tr><td><b>KD</b> (Hinton et al., 2015)</td><td>Forward KL, token by token: $-\sum_t\sum_v p_T(v\mid y^*_{&lt;t},x)\log p_S(v\mid y^*_{&lt;t},x)$</td><td>Ground truth</td><td>Soft distributions</td><td>Mass-covering</td></tr>
+    <tr><td><b>SeqKD</b> (Kim &amp; Rush, 2016)</td><td>NLL on the teacher's sampled output $\hat y\sim p_T$ (this is what R1-Distill does)</td><td>Teacher-generated</td><td>Hard labels</td><td>Mass-covering</td></tr>
+    <tr><td><b>GKD / on-policy</b> (Gu et al., 2023; Agarwal et al., 2023)</td><td>Reverse KL: $\sum_t\sum_v p_S(v\mid\hat y_{&lt;t},x)\log\frac{p_S(v\mid\hat y_{&lt;t},x)}{p_T(v\mid\hat y_{&lt;t},x)}$, with $\hat y\sim p_S$</td><td><b>Student-generated</b></td><td>Soft distributions</td><td>Mode-seeking</td></tr>
+  </table>
+  <p>Two consequences of reverse KL on the student's own samples: (1) it removes the train/test mismatch (<b>exposure bias</b>), because the student learns to recover from <i>its own</i> mistakes; (2) the mode-seeking pull makes the student sharp and confident on its best behaviour instead of smearing probability over everything the much larger teacher could do, which a small model can't imitate anyway.</p>
+  <table>
+    <tr><th></th><th>Sampling</th><th>Reward signal</th><th>GPU requirement</th></tr>
+    <tr><td>Supervised fine-tuning</td><td>Off-policy</td><td>Dense</td><td>Light</td></tr>
+    <tr><td>Reinforcement learning</td><td>On-policy</td><td>Sparse</td><td>Heavy</td></tr>
+    <tr><td><b>On-policy distillation</b></td><td><b>On-policy</b></td><td><b>Dense</b></td><td><b>Light</b></td></tr>
+  </table>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_028.jpg" alt=""><figcaption>Sequence-level KD (teacher-centric) vs MiniLLM / on-policy (student-centric, reverse KL on the student's samples).<span class="src">CS224N Lec 13, slide 28 (Gu et al., 2023)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_029.jpg" alt=""><figcaption>Forward KL is mass-covering; reverse KL is mode-seeking.<span class="src">CS224N Lec 13, slide 29</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_032.jpg" alt=""><figcaption>The toy experiment: one Gaussian fitted to a mixture with forward vs reverse KL.<span class="src">CS224N Lec 13, slide 32 (Gu et al., 2023)</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_031.jpg" alt=""><figcaption>SFT vs KD vs SeqKD vs GKD, and GKD's gains across tasks and student sizes.<span class="src">CS224N Lec 13, slide 31 (Agarwal et al., 2023)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_033.jpg" alt=""><figcaption>On-policy distillation as the best of both worlds: on-policy sampling, dense signal, light compute.<span class="src">CS224N Lec 13, slide 33</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_034.jpg" alt=""><figcaption>Domain adaptation: mid-train on internal docs (70%) + on-policy distillation on instruction data (30%) recovers instruction following.<span class="src">CS224N Lec 13, slide 34</span></figcaption></figure>
+  </div>
+
   <h4>A surprising use: repairing catastrophic forgetting</h4>
-  <p>A company wants an assistant that knows its internal documents. Start from an instruction-following checkpoint A (Qwen3-8B), then <b>mid-train</b> on the docs. Knowledge goes up, but instruction following collapses: <b>catastrophic forgetting</b>. The fix: on-policy distillation with <b>checkpoint A, its own past self, as the teacher</b>. A still follows instructions perfectly, so it grades the damaged model token by token. IF-eval goes <b>85% → 45% → 83%</b>, and the doc knowledge is kept. A teacher doesn't need to be bigger; it just needs to know something the student lost.</p>
+  <p>A company wants an assistant that knows its internal documents. Start from an instruction-following checkpoint A (Qwen3-8B), then <b>mid-train</b> on the docs. Knowledge goes up, but instruction following collapses: <b>catastrophic forgetting</b>. The fix: on-policy distillation with <b>checkpoint A, its own past self, as the teacher</b>. A still follows instructions perfectly, so it grades the damaged model token by token. IF-eval goes <b>85% → 45% → 83%</b>, and the doc knowledge is kept. A teacher doesn't need to be bigger; it just needs to know something the student lost. CS224N presents the same recipe as <b>domain adaptation</b>: about 70% mid-training on the internal corpus, then about 30% on-policy distillation on instruction data.</p>
   <div class="figrow">
     <figure class="fig"><img loading="lazy" src="figs/opd_0370.jpg" alt=""><figcaption>Checkpoint A → mid-train on company docs (forgets instruction following) → OPD with A as teacher → recovered.<span class="src">Huang @ 6:10 (Thinking Machines case study)</span></figcaption></figure>
     <figure class="fig"><img loading="lazy" src="figs/opd_0378.jpg" alt=""><figcaption>Thinking Machines' numbers: IF-eval 85% → 45% after mid-training → 83% after distilling from the earlier checkpoint, knowledge kept (41%).<span class="src">Huang @ 6:18</span></figcaption></figure>
@@ -1389,13 +1828,18 @@ loss.backward(); optimizer.step()</pre>
       <button class="opt">SFT on its outputs (or switch to an open-weights teacher)</button>
       <button class="opt">GOLD</button>
       <div class="expl">OPD needs the teacher's log-prob of every student token. GOLD fixes tokenizer mismatch, not missing log-probs.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">Fitting one Gaussian student to a two-peaked teacher with reverse KL(Q‖P) gives…</div>
+      <button class="opt">A sharp student sitting on one of the peaks (mode-seeking)</button>
+      <button class="opt">A wide student covering both peaks and the valley between (mass-covering)</button>
+      <button class="opt">Exactly the teacher</button>
+      <div class="expl">Reverse KL is weighted by the student: putting mass where the teacher has none (the valley) is expensive, so it picks one mode. Forward KL does the opposite.</div></div>
   </div>
 </section>
 
 <!-- ======================= 11. AGENTS ======================= -->
 <section class="stage" id="s-agents" data-stage="Stage 7 · Tools & agents">
   <span class="stage-tag" style="background:var(--s7)">Stage 7</span>
-  <h2>11 · Tool use and agentic RL</h2>
+  <h2>12 · Tool use and agentic RL</h2>
   <p>A model only knows what it learned in training (“As of my last update, I cannot provide real-time weather…”) or it <b>hallucinates</b>. <b>Tool calls</b> let it act: the model writes a special block (tool name + arguments). The program running the model executes it and pastes the result back, and the model continues. It's all talk: the model itself never runs anything.</p>
   <ul>
     <li><b>Learning tool use</b>: SFT first (the format must be exact; one wrong bracket breaks the call), then RL where a checker rewards valid calls and correct final answers.</li>
@@ -1416,7 +1860,7 @@ loss.backward(); optimizer.step()</pre>
 <!-- ======================= 12. CASE STUDY ======================= -->
 <section class="stage" id="s-case" data-stage="Putting it together">
   <span class="stage-tag" style="background:var(--accent)">Case study</span>
-  <h2>12 · End to end: how GLM-5 was trained (and Qwen3's recipe)</h2>
+  <h2>13 · End to end: how GLM-5 was trained (and Qwen3's recipe)</h2>
   <table>
     <tr><th>Stage</th><th>Context</th><th>Data</th><th>Objective</th></tr>
     <tr><td><b>Pretraining</b></td><td>4K</td><td>~18T general (web: heuristics + long-tail classifiers; GitHub code; books/papers), then ~9T code + reasoning. ~30T total</td><td>Next token, concatenate &amp; chunk</td></tr>
@@ -1440,10 +1884,298 @@ loss.backward(); optimizer.step()</pre>
   <div class="vids"><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=5250s">CME295 @ 1:27:30 GLM-5 end-to-end</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=S3bCDcJhz4s&t=6081s">CME295 @ 1:41:21 catastrophic forgetting</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=5l3l9aEwHlo&t=2400s">Huang @ 40:00 Qwen3 recipe</a></div>
 </section>
 
-<!-- ======================= 13. CHEAT SHEET ======================= -->
+
+<!-- ======================= 14. INFERENCE & SERVING ======================= -->
+<section class="stage" id="s-infer" data-stage="Deployment · inference">
+  <span class="stage-tag" style="background:var(--s9)">Deployment</span>
+  <h2>14 · Inference and serving: running the trained model fast and cheaply</h2>
+  <p class="lead">Training happens once; inference happens on <b>every request</b>, forever. This section follows one prompt from the moment it arrives: how the next token is chosen, why generating is slow, how to measure it, and the tricks (KV cache, GQA/MLA, PagedAttention, FlashAttention, speculative decoding) that make serving affordable.</p>
+
+  <h3 id="whatinfer">What inference is (and what serving adds)</h3>
+  <p><b>Inference</b> is the computation: tokens in, next-token distribution out, repeated through a <b>prefill</b> pass over the prompt and a <b>decode loop</b> that emits one token at a time. You can run inference in a notebook with no server at all. <b>Serving</b> is everything that turns that into a reliable product: an HTTP/gRPC API, request queueing and scheduling, <b>batching</b> across concurrent users, <b>streaming</b> tokens as they are produced, load balancing and autoscaling replicas, model loading and versioning, health checks and monitoring. Engines such as <b>vLLM, SGLang, TensorRT-LLM and MAX</b> do both, which is why the words get used interchangeably.</p>
+  <table>
+    <tr><th></th><th>Training</th><th>Inference</th></tr>
+    <tr><td>Purpose</td><td>Teach the model (update weights)</td><td>Use the model (weights frozen)</td></tr>
+    <tr><td>Data</td><td>Huge datasets</td><td>New user prompts</td></tr>
+    <tr><td>Compute</td><td>Long, expensive GPU/TPU jobs</td><td>Real-time, repeated workloads</td></tr>
+    <tr><td>Cost model</td><td>Mostly one-time</td><td>Ongoing; grows with traffic, and often ends up larger than training</td></tr>
+    <tr><td>Time scale</td><td>Hours to weeks</td><td>Milliseconds to seconds per request</td></tr>
+    <tr><td>Tools</td><td>PyTorch, JAX, DeepSpeed, Megatron</td><td>vLLM, SGLang, TensorRT-LLM, MAX, LMDeploy</td></tr>
+  </table>
+  <div class="box key"><span class="bt">Is fine-tuning training or inference?</span>Training: it updates weights. Inference never changes a weight. A poorly optimised serving stack can cost <b>10× more GPU hours</b> for worse latency, so understanding inference matters even if you only call an API: it explains prices, rate limits and why some prompts feel slow.</div>
+
+  <h3 id="decoding">Decoding: turning a distribution into text</h3>
+  <p>At each step the model outputs scores $s\in\mathbb{R}^{|V|}$, turns them into $P(y_t=w\mid y_{&lt;t})=\exp(s_w)/\sum_{w'}\exp(s_{w'})$, and a <b>decoding algorithm</b> $g$ picks a token: $\hat y_t=g\big(P(y_t\mid y_{&lt;t})\big)$.</p>
+  <h4>Search: greedy and beam</h4>
+  <ul>
+    <li><b>Greedy</b>: $\hat y_t=\arg\max_w P(y_t=w\mid y_{&lt;t})$. Fast, deterministic, but <b>myopic</b>: the locally best token can lead to a worse sentence overall.</li>
+    <li><b>Beam search</b>: keep the $k$ best partial sequences (the beam). Each step, extend every hypothesis $h$ by every token, score $\text{score}(h\circ y_t)=\text{score}(h)+\log P(y_t\mid h)$, keep the top $k$. Complexity $O(k\,|V|)$ per step instead of $O(|V|)$; $k=1$ is greedy. A better approximation of the most likely sequence, but little diversity.</li>
+  </ul>
+  <p>Beam search was the default for translation and summarisation, but it is rarely used for open-ended generation. The surprise of GPT-2 (2019) was that <b>sampling</b> produced better text.</p>
+  <h4>Why the most likely text is bad: degeneration</h4>
+  <p>Maximising probability produces <b>repetition</b>, and repetition reinforces itself: the more “I don't know.” has appeared, the more likely the next “I don't know.” becomes (Holtzman et al., 2019, “The Curious Case of Neural Text Degeneration”). Pure sampling has the opposite problem: the <b>long tail</b>. Each bad token is unlikely, but there are many, and over a long sequence one is almost sure to be drawn. If each step stays in the top-95% zone with probability 0.95, then over 30 tokens $0.95^{30}\approx0.21$: a 79% chance of at least one tail token.</p>
+  <h4>Sampling, with the tail cut off</h4>
+  <ul>
+    <li><b>Top-k</b> (Fan et al., 2018): sample only among the $k$ most likely tokens (renormalised). Problem: a fixed $k$ cuts too much when the distribution is <b>flat</b> (many reasonable words) and too little when it is <b>peaked</b> (one obvious word plus junk).</li>
+    <li><b>Top-p / nucleus</b> (Holtzman et al., 2019): keep the smallest set of tokens whose cumulative probability reaches $p$. The set grows when the model is unsure and shrinks when it is confident.</li>
+    <li><b>Temperature</b> $\tau$: $P_\tau(w)=\exp(s_w/\tau)/\sum_{w'}\exp(s_{w'}/\tau)$. $\tau&gt;1$ flattens (more diverse), $\tau&lt;1$ sharpens (more conservative), $\tau\to0$ is greedy. Temperature is a <b>knob, not an algorithm</b>: it can be combined with beam search, top-k or top-p.</li>
+  </ul>
+  <div class="widget" id="w-decode"><span class="wt">decoding lab: temperature, top-k, top-p</span>
+    <div class="ctl"><button data-d="peaked" class="on">Peaked: “The capital of France is …”</button><button data-d="flat">Flat: “My favourite food is …”</button></div>
+    <div class="ctl"><label>temperature τ <input type="range" class="t" min="0.05" max="2.5" step="0.05" value="1"> <b class="tv"></b></label>
+    <label>top-k <input type="range" class="k" min="1" max="12" value="12"> <b class="kv"></b></label>
+    <label>top-p <input type="range" class="pp" min="0.05" max="1" step="0.01" value="1"> <b class="ppv"></b></label></div>
+    <div class="bars"></div>
+    <div class="ctl"><button class="samp">Sample 20 tokens</button><button class="greedy">Greedy</button></div>
+    <div class="out"></div>
+  </div>
+  <table>
+    <tr><th>Use greedy (or low τ) when…</th><th>Use sampling when…</th></tr>
+    <tr><td>There is one correct answer that can be given right away (short factual QA, extraction); reproducibility matters; the output space is constrained (JSON, classification)</td><td>Open-ended generation (writing, dialogue); information-seeking answers; <b>long chain-of-thought reasoning</b> (hard maths, code), where greedy loops more; diversity is valued</td></tr>
+  </table>
+  <div class="box intuition"><span class="bt">Best-of-N: sampling plus a judge</span>Sample $N$ outputs and let a reward model or checker pick the best: a form of rejection sampling. It lets smaller models compete with larger ones and is especially effective for reasoning. It is one of the <a href="#ttc">test-time compute</a> strategies.</div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_006.jpg" alt=""><figcaption>Beam search: keep the top-k hypotheses scored by summed log-probability.<span class="src">CS224N Lec 12, slide 6</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_010.jpg" alt=""><figcaption>The more it repeats, the more likely repetition becomes; beam search text vs human text.<span class="src">CS224N Lec 12, slide 10 (Holtzman et al., 2019)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_015.jpg" alt=""><figcaption>Beam search degenerates; pure sampling falls into the long tail (0.95³⁰ ≈ 21%). Fix: top-k sampling.<span class="src">CS224N Lec 12, slide 15</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l12_016.jpg" alt=""><figcaption>Top-k's issue: it cuts off too quickly for flat distributions and too slowly for peaked ones.<span class="src">CS224N Lec 12, slide 16</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_017.jpg" alt=""><figcaption>Top-p (nucleus): sample from the smallest set covering probability mass p.<span class="src">CS224N Lec 12, slide 17</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_019.jpg" alt=""><figcaption>Temperature rebalances the softmax; it's a hyperparameter usable with any decoding method.<span class="src">CS224N Lec 12, slide 19</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l12_020.jpg" alt=""><figcaption>When to use greedy vs sampling, and the rise of best-of-N.<span class="src">CS224N Lec 12, slide 20</span></figcaption></figure>
+  </div>
+
+  <h3 id="prefill">Prefill vs decode: why output tokens are the expensive ones</h3>
+  <p>Which request finishes first: 10 tokens in and 10,000 out, or 10,000 in and 10 out? The second, by far. The prompt is processed in <b>one parallel pass</b> (exactly like teacher forcing in training): this is <b>prefill</b>, and it computes and caches the keys and values of every prompt token. The output must be generated <b>one token at a time</b>, each step a full forward pass: this is <b>decode</b>.</p>
+  $$T_\text{request}=T_\text{queue}+\underbrace{T_\text{prefill}}_{\text{fast, parallel}}+\underbrace{(O-1)\,T_\text{per output token}}_{\text{slow, sequential}}$$
+  <p>$T_\text{queue}+T_\text{prefill}$ is the <b>time to first token</b> (TTFT), and the per-token term is the <b>time per output token</b> (TPOT). This is why API providers charge output tokens at roughly <b>5×</b> the input price, and <b>cached input</b> (a prefix already prefilled in an earlier turn, e.g. the system prompt or conversation history) at roughly <b>1/10</b> of the normal input price. As a system owner you want three things: <b>fast</b> (TTFT $&lt;\tau_1$, TPOT $&lt;\tau_2$), <b>high quality</b>, and <b>cheap</b> (cost per generated token $&lt;C_\text{max}$).</p>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_091.jpg" alt=""><figcaption>Intuition: 10 tokens in / 10,000 out vs 10,000 in / 10 out.<span class="src">CME295 Lecture 5, slide 91</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_093.jpg" alt=""><figcaption>T_request = T_queue + T_prefill (fast) + (O − 1)·T_per output token (slow): TTFT and TPOT.<span class="src">CME295 Lecture 5, slide 93</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_095.jpg" alt=""><figcaption>Typical pricing: output tokens cost several times more than input tokens.<span class="src">CME295 Lecture 5, slide 95</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_110.jpg" alt=""><figcaption>Cached input tokens are about 10× cheaper than new input.<span class="src">CME295 Lecture 5, slide 110</span></figcaption></figure>
+  </div>
+
+  <h3 id="metrics">Measuring inference: latency, throughput, goodput</h3>
+  <h4>Latency (one request)</h4>
+  <ul>
+    <li><b>TTFT</b> (time to first token): how fast the model starts answering. Chat wants roughly &lt;500 ms; code completion &lt;100 ms.</li>
+    <li><b>E2EL</b> (end-to-end latency, also TTLT): request sent → last token received.</li>
+    <li><b>Token generation time</b> $=\text{E2EL}-\text{TTFT}$, and <b>TPOT</b> $=\dfrac{\text{E2EL}-\text{TTFT}}{N_\text{out}-1}$: the average gap between consecutive tokens after the first. For smooth streaming it should beat human reading speed.</li>
+    <li><b>ITL</b> (inter-token latency): each individual gap. For one request, mean ITL = TPOT. Across requests they differ: average TPOT $=\frac1R\sum_r\text{TPOT}_r$ is <b>request-weighted</b> (each request counts once), while average ITL $=\frac{\sum\text{all gaps}}{\sum\text{all output tokens}}$ is <b>token-weighted</b> (long responses count more). Always check which one a benchmark reports.</li>
+  </ul>
+  <p>TTLT is less useful for judging the <i>system</i>: a reasoning model that thinks for 5,000 tokens has a long TTLT even on a perfect server. Infra teams watch TTFT and TPOT.</p>
+  <h4>Distributions, not averages</h4>
+  <p>The <b>mean</b> is pulled by outliers; the <b>median</b> (P50) is the typical user; <b>P99</b> is the slowest 1%, the tail that breaks user experience and SLAs (P90/P95 are softer versions). Benchmarks report things like mean TTFT, median TPOT and P99 E2EL.</p>
+  <h4>Throughput and goodput (the whole system)</h4>
+  <ul>
+    <li><b>RPS</b> (requests/s): easy to read but ignores how big each request is (“Hi there!” vs an essay).</li>
+    <li><b>TPS</b> (tokens/s), split into <b>input TPS</b> (matters for long-document summarisation) and <b>output TPS</b> (matters for chat with long replies). TPS rises with concurrency until the GPU saturates, and can be gamed (short prompts, giant batches that hurt per-user latency).</li>
+    <li><b>Goodput</b>: requests per second that <b>meet the SLOs</b> (service-level objectives, e.g. TTFT ≤ 200 ms and E2EL ≤ 3 s for 95% of requests). Throughput that misses latency targets is useless, so goodput is the metric that matches real service quality.</li>
+  </ul>
+  <div class="widget" id="w-metrics"><span class="wt">latency playground: TPOT, ITL, percentiles and goodput</span>
+    <div class="ctl"><button data-s="mixed" class="on">Mixed workload</button><button data-s="tail">Tail latency</button><button data-s="stream">Streaming chat</button></div>
+    <div class="tbl"></div>
+    <div class="ctl"><label>SLO: TTFT ≤ <input type="number" class="slo1" value="200" style="width:70px"> ms</label><label>E2EL ≤ <input type="number" class="slo2" value="3000" style="width:80px"> ms</label></div>
+    <div class="out"></div>
+  </div>
+  <table>
+    <tr><th>Use case</th><th>Primary metric</th><th>Why</th></tr>
+    <tr><td>Interactive chat</td><td>TTFT, then TPOT/ITL</td><td>When does it start, and does it stream smoothly?</td></tr>
+    <tr><td>Long-form streaming</td><td>TPOT and E2EL</td><td>Generation speed dominates after the first token</td></tr>
+    <tr><td>Agentic / multi-step</td><td>E2EL</td><td>The next step can't start until the whole response is in</td></tr>
+    <tr><td>Offline batch processing</td><td>TPS and cost per token</td><td>Only aggregate efficiency matters</td></tr>
+    <tr><td>Latency-constrained service</td><td>Goodput</td><td>A request only counts if it meets the SLO</td></tr>
+  </table>
+  <p>The fundamental trade-off: <b>larger batches</b> raise throughput (and tokens per watt) but make each user wait longer; <b>small batches</b> give each user a fast response but waste the GPU. The knobs are data/tensor/expert parallelism, batch size, precision (FP8, FP4) and <b>disaggregation</b> (running prefill and decode on separate GPUs). The right configuration is the one that meets your SLO, not the one with the highest throughput.</p>
+
+  <h3 id="roofline">Memory-bound vs compute-bound: the roofline</h3>
+  <p>Three hardware numbers: <b>compute throughput</b> $P_\text{max}$ (FLOP/s), <b>memory bandwidth</b> $B_\text{HBM}$ (bytes/s moved from HBM to the compute units), and the workload's <b>arithmetic intensity</b></p>
+  $$I=\frac{\text{FLOPs performed}}{\text{bytes moved}},\qquad P_\text{attainable}=\min\big(P_\text{max},\ I\cdot B_\text{HBM}\big),\qquad I^\star=\frac{P_\text{max}}{B_\text{HBM}}\ \ (\text{ridge point})$$
+  <p>Left of the ridge point you are <b>memory-bound</b> (the compute units wait for data); right of it you are <b>compute-bound</b>. For an H100 in BF16, $I^\star\approx 989\text{ TFLOP/s}\,/\,3.35\text{ TB/s}\approx295$ FLOPs per byte.</p>
+  <p><b>Decode is memory-bound.</b> To produce one token for a batch of $B$ sequences, every weight is read once (2 bytes in BF16) and used for about $2B$ FLOPs (a multiply and an add per sequence). So $I\approx B$ FLOPs/byte: with $B=1$ the GPU runs at well under 1% of its peak. <b>Prefill is compute-bound</b>: a prompt of $n$ tokens reuses each weight $n$ times, $I\approx n$. This one picture explains most inference tricks: batching raises $I$ for decode; KV-cache compression and quantisation cut the bytes; speculative decoding turns spare compute into extra tokens.</p>
+  <div class="widget" id="w-roofline"><span class="wt">roofline: where do prefill and decode sit?</span>
+    <div class="ctl"><label>decode batch size B <input type="range" class="b" min="0" max="10" step="1" value="0"> <b class="bv"></b></label>
+    <label>prompt length n <input type="range" class="n" min="4" max="14" step="1" value="10"> <b class="nv"></b></label>
+    <label>GPU <select class="gpu"><option value="989,3.35">H100 (989 TFLOP/s, 3.35 TB/s)</option><option value="989,4.8">H200 (989 TFLOP/s, 4.8 TB/s)</option><option value="2250,8">B200 (2,250 TFLOP/s, 8 TB/s)</option></select></label></div>
+    <canvas width="760" height="300"></canvas>
+    <div class="out"></div>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_096.jpg" alt=""><figcaption>The optimisation objective: fast (TTFT, TPOT bounds), high quality, cheap.<span class="src">CME295 Lecture 5, slide 96</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_101.jpg" alt=""><figcaption>The roofline: memory-bound region, compute-bound region and the ridge point.<span class="src">CME295 Lecture 5, slide 101</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_102.jpg" alt=""><figcaption>The ridge point I* = P_max / B_HBM.<span class="src">CME295 Lecture 5, slide 102</span></figcaption></figure>
+  </div>
+
+  <h3 id="kvcache">The KV cache, and how to make it smaller (MQA, GQA, MLA)</h3>
+  <p>A new token must attend to all previous tokens, so it needs their keys and values. They never change, so instead of recomputing them every step we store them: the <b>KV cache</b>. That turns decode from $O(n^2)$ recomputation into $O(n)$ per step, but the cache itself becomes the dominant memory cost:</p>
+  $$\text{KV bytes per token}=2\times n_\text{layers}\times n_\text{kv heads}\times d_\text{head}\times\text{bytes per value}$$
+  <p>Example, a Llama-3-8B-like model: 32 layers, 8 KV heads, $d_\text{head}=128$, BF16 → $2\times32\times8\times128\times2=131{,}072$ bytes = <b>128 KiB per token</b>. A 32K-token conversation needs 4 GiB, and 32 of them at once need 128 GiB, more than the model's own 16 GB of weights.</p>
+  <ul>
+    <li><b>MHA</b> (multi-head attention): every one of the $h$ query heads has its own key and value head: $g=h$.</li>
+    <li><b>MQA</b> (multi-query attention): all query heads share <b>one</b> key/value head ($g=1$). Smallest cache, but the keys and values are less expressive and quality drops.</li>
+    <li><b>GQA</b> (grouped-query attention): $1&lt;g&lt;h$ groups; each group of query heads shares one K/V head. The cache shrinks by $1-g/h$: with $h=24,\ g=2$ that is $1-2/24\approx92\%$ less memory. Choosing $g$ is a trade-off found by ablations; going close to $h$ gives only marginal quality gains.</li>
+    <li><b>MLA</b> (multi-head latent attention, DeepSeek-V2/V3): compress each token into a single small <b>latent vector</b> $c=W^{DKV}x$, shared by all heads and by both keys and values (a LoRA-like low-rank factorisation). Only $c$ is cached; per-head keys and values are reconstructed with up-projections $k=W^{UK}c$, $v=W^{UV}c$, which can even be folded into the query and output matrices. One small vector per token per layer instead of $2h$ vectors.</li>
+  </ul>
+  <div class="widget" id="w-kv"><span class="wt">KV cache calculator</span>
+    <div class="ctl"><button data-a="mha">MHA</button><button data-a="gqa" class="on">GQA</button><button data-a="mqa">MQA</button><button data-a="mla">MLA</button></div>
+    <div class="ctl"><label>layers <input type="range" class="L" min="12" max="96" step="2" value="32"> <b class="Lv"></b></label>
+    <label>query heads h <input type="range" class="h" min="8" max="128" step="8" value="32"> <b class="hv"></b></label>
+    <label>KV groups g <input type="range" class="g" min="1" max="32" value="8"> <b class="gv"></b></label>
+    <label>context <input type="range" class="ctx" min="10" max="17" value="15"> <b class="ctxv"></b> tokens</label>
+    <label>bytes/value <select class="by"><option value="2" selected>2 (BF16)</option><option value="1">1 (FP8)</option></select></label></div>
+    <div class="out"></div>
+  </div>
+  <div class="box intuition"><span class="bt">Three problems, three fixes (CME295)</span>Before: KV vectors are <b>fragmented</b> in memory, there are <b>too many</b> of them, and each is <b>too long</b>. After: <b>PagedAttention</b> organises them (next subsection), <b>GQA</b> makes fewer of them, <b>MLA</b> makes each one shorter.</div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_109.jpg" alt=""><figcaption>KV caching: the new query attends to keys and values read from the cache; only the new token's K and V are computed.<span class="src">CME295 Lecture 5, slide 109</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_136.jpg" alt=""><figcaption>Summary before: vectors fragmented, too many vectors, vectors too long.<span class="src">CME295 Lecture 5, slide 136</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_137.jpg" alt=""><figcaption>Summary after: PagedAttention, GQA and MLA.<span class="src">CME295 Lecture 5, slide 137</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_124.jpg" alt=""><figcaption>Sharing key/value heads: MQA (G = 1), GQA (1 &lt; G &lt; h), MHA (G = h).<span class="src">CME295 Lecture 5, slide 124</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_125.jpg" alt=""><figcaption>Order of magnitude: h = 24, G = 2 gives more than 90% savings.<span class="src">CME295 Lecture 5, slide 125</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_134.jpg" alt=""><figcaption>MLA: a shared down-projection gives one compressed vector per token; up-projections rebuild keys and values for every head.<span class="src">CME295 Lecture 5, slide 134</span></figcaption></figure>
+  </div>
+
+  <h3 id="paged">PagedAttention: virtual memory for the KV cache</h3>
+  <p>Early engines reserved one <b>contiguous</b> KV block per request, sized for the worst case: $2\times n_\text{layers}\times n_\text{heads}\times d_\text{head}\times\text{max\_seq\_len}$. But a request may ask for up to 4,096 output tokens and stop after 200. The reserved-but-unused space is wasted (<b>internal fragmentation</b>), and the leftover gaps between reservations are too small for new requests (<b>external fragmentation</b>). The vLLM paper measured that only <b>20.4–38.2%</b> of allocated KV memory held real token states.</p>
+  <p><b>PagedAttention</b> (Kwon et al., 2023, vLLM) borrows the operating system's paging idea: split the cache into fixed-size <b>blocks</b> of $B$ tokens (e.g. 16), allocate a block only when it fills, and keep a <b>block table</b> mapping each request's logical blocks to physical blocks anywhere in memory. Waste is at most one partly filled block per request, so near zero. The attention kernel just reads K/V through the lookup table. Trade-off: a small $B$ means less fragmentation but more metadata and lookups; a large $B$ brings the waste back.</p>
+  <p>Because blocks are indirect, they can also be <b>shared</b>: several samples of one prompt (parallel sampling, beam search) or many requests with the same system prompt point to the same physical blocks, with copy-on-write when they diverge. That is what makes <b>continuous batching</b>, <b>prefix caching</b> and KV <b>offloading</b> easy to combine. The block size is a serving flag (<code>vllm serve … --block-size 16</code>).</p>
+  <div class="widget" id="w-paged"><span class="wt">contiguous reservation vs paged blocks</span>
+    <div class="ctl"><label>max output reserved <input type="range" class="mx" min="256" max="4096" step="256" value="2048"> <b class="mxv"></b> tokens</label>
+    <label>block size B <input type="range" class="bs" min="4" max="256" step="4" value="16"> <b class="bsv"></b></label>
+    <button class="new">New random requests</button></div>
+    <div class="small"><b>Contiguous</b> (reserve prompt + max output for each request)</div><div class="memA"></div>
+    <div class="small" style="margin-top:6px"><b>Paged</b> (allocate B-token blocks only as needed)</div><div class="memB"></div>
+    <div class="out"></div>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_112.jpg" alt=""><figcaption>Naïve management: reserve space for the prompt plus the maximum output.<span class="src">CME295 Lecture 5, slide 112</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_115.jpg" alt=""><figcaption>The actual output is shorter: the rest is reserved but unusable. Fragmentation everywhere.<span class="src">CME295 Lecture 5, slide 115</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_119.jpg" alt=""><figcaption>Solution: a lookup table over blocks of size B; small B means less waste but more overhead.<span class="src">CME295 Lecture 5, slide 119</span></figcaption></figure>
+  </div>
+
+  <h3 id="flashinfer">FlashAttention at inference time</h3>
+  <p><a href="#flashattn">FlashAttention</a> is a <b>kernel</b> optimisation (how attention executes on the chip), while PagedAttention is a <b>serving-layer</b> optimisation (how memory is allocated). They stack: prefill uses FlashAttention's tiled, fused kernel to stay compute-bound on long prompts, and paged variants of the kernel read K/V blocks through the block table during decode. Recomputation only matters for training's backward pass; at inference the KV cache plays the role of “don't compute twice”.</p>
+
+  <h3 id="specdec">Speculative decoding: guess cheaply, verify in parallel</h3>
+  <p>Two facts: decode is memory-bound (the GPU has spare compute), and <b>not all tokens are equally hard</b> (after “Stanford Univ” almost any model knows “ersity”). <b>Verifying</b> $K$ given tokens costs one parallel forward pass, like prefill; <b>generating</b> them costs $K$ sequential passes. So let a small <b>draft</b> model $M_p$ guess, and the large <b>target</b> model $M_q$ check (Leviathan et al., Nov 2022; Chen et al., DeepMind, Feb 2023):</p>
+  <ol>
+    <li>The draft samples $K$ tokens $y_1,\dots,y_K$ autoregressively, recording $p_i=p(y_i\mid x,y_{&lt;i})$.</li>
+    <li>The target runs <b>once</b> on $x,y_1,\dots,y_K$ and returns $q_i=q(y_i\mid x,y_{&lt;i})$ for every position (plus the distribution for position $K+1$).</li>
+    <li>For $i=1,2,\dots$: if $q_i\ge p_i$, <b>accept</b> (the target likes it even more). Otherwise accept with probability $q_i/p_i$. On the first rejection, sample a replacement from the <b>residual</b> distribution $\big(q-p\big)_+=\dfrac{\max(0,q(x)-p(x))}{\sum_{x'}\max(0,q(x')-p(x'))}$ and stop.</li>
+    <li>If all $K$ are accepted, sample a <b>bonus</b> token from the target's distribution at position $K+1$, which the target computed for free.</li>
+  </ol>
+  <p>Worked example from CS224N: draft proposes “dogs love chasing after cars” with $p=(0.8,0.7,0.9,0.8,0.7)$; target gives $q=(0.9,0.8,0.8,0.3,0.8)$. “dogs” and “love” are accepted outright ($q\ge p$); “chasing” is accepted with probability $0.8/0.9$; “after” only with probability $0.3/0.8$, and if rejected, a new token is drawn from $(q-p)_+$. So one target pass yields between 1 and 6 tokens.</p>
+  <h4>Proof that the output distribution is exactly the target's</h4>
+  <p>Let $D=$ draft distribution, $T=$ target distribution, $X=$ emitted token. Split on whether the draft's token is accepted:</p>
+  $$P(X=x)=\underbrace{D(x)\min\!\Big(1,\frac{T(x)}{D(x)}\Big)}_{\text{draft proposes }x\text{ and it is accepted}}+\ P(\text{reject})\cdot\frac{\max(0,T(x)-D(x))}{\sum_{x'}\max(0,T(x')-D(x'))}$$
+  <p>The first term is $\min(D(x),T(x))$. For the second, $P(\text{reject})=1-\sum_{x'}\min(D(x'),T(x'))=\sum_{x'}T(x')-\sum_{x'}\min(D(x'),T(x'))=\sum_{x'}\max(0,T(x')-D(x'))$, which cancels the denominator. So</p>
+  $$P(X=x)=\min(D(x),T(x))+\max(0,T(x)-D(x))=T(x)\qquad\text{for every }x\ \text{(check both cases }D\le T\text{ and }D&gt;T).$$
+  <div class="box key"><span class="bt">Lossless</span>Speculative decoding is <b>rejection sampling</b>: sample from an easy distribution (draft) to sample exactly from a hard one (target). The output is statistically identical to running the target alone; only the speed changes. With a 60M T5-small drafting for an 11B T5-XXL, 2–3× faster with identical outputs.</div>
+  <h4>How much faster? α, γ and τ</h4>
+  <p>Let $\alpha$ be the <b>acceptance rate</b> (probability a draft token is accepted, assumed independent) and $\gamma$ the number of drafted tokens. The expected number of tokens per target pass (<b>acceptance length</b>) is</p>
+  $$\tau=1+\alpha+\alpha^2+\dots+\alpha^\gamma=\frac{1-\alpha^{\gamma+1}}{1-\alpha}$$
+  <p>If one draft step costs a fraction $c$ of a target step, each round costs $\gamma c+1$ target-step equivalents, so the speedup is $\dfrac{1-\alpha^{\gamma+1}}{(1-\alpha)(\gamma c+1)}$. High $\alpha$ is everything: a longer draft only pays off when acceptance is high, otherwise it is wasted compute. Benchmarks show near-linear latency gains with $\alpha$ and 2–3× speedups at $\alpha\ge0.6,\ \gamma\ge5$, less in real serving at high concurrency, where the GPU is no longer idle.</p>
+  <div class="widget" id="w-spec"><span class="wt">speculative decoding: run rounds, then tune α, γ, c</span>
+    <div class="small">Part 1: the CS224N example. Each click runs one verification round with fresh random draws.</div>
+    <div class="ctl"><button class="round">Run one round</button><button class="reset">Reset</button></div>
+    <div class="trace"></div>
+    <div class="small" style="margin-top:8px">Part 2: expected speedup.</div>
+    <div class="ctl"><label>acceptance α <input type="range" class="al" min="0.05" max="0.98" step="0.01" value="0.7"> <b class="alv"></b></label>
+    <label>draft length γ <input type="range" class="ga" min="1" max="12" value="5"> <b class="gav"></b></label>
+    <label>draft cost c <input type="range" class="c" min="0" max="0.5" step="0.01" value="0.05"> <b class="cv"></b></label></div>
+    <canvas width="760" height="220"></canvas>
+    <div class="out"></div>
+  </div>
+  <h4>Where do the drafts come from? A zoo of methods</h4>
+  <table>
+    <tr><th>Method</th><th>Drafter</th><th>Training needed</th><th>Notes</th></tr>
+    <tr><td><b>Draft–target</b> (vanilla)</td><td>A separate small model, same tokenizer</td><td>No (fine-tune optionally)</td><td>Finding a well-matched draft is the hard part; <b>distil</b> it from the target to raise α. <b>Universal</b> variants re-encode between different tokenizers; <b>dynamic</b> variants adapt the lookahead on the fly.</td></tr>
+    <tr><td><b>Medusa</b></td><td>Extra heads on the target's last hidden state predict $t+2, t+3,\dots$; candidates form a tree checked with tree attention</td><td>Yes (heads)</td><td>Medusa-1 (frozen backbone) &gt;2.2×; Medusa-2 (joint) 2.3–3.6×</td></tr>
+    <tr><td><b>MTP</b> (multi-token prediction)</td><td>Extra heads trained to predict tokens $t+1,\dots,t+k$ (Gloeckle et al., 2024); DeepSeek-V3 uses sequential MTP modules trained jointly at pretraining, reused as draft heads</td><td>Yes, during pretraining</td><td>Same model is drafter and verifier; high acceptance</td></tr>
+    <tr><td><b>EAGLE-1/2/3</b></td><td>A small head that predicts the target's next <b>feature</b> (hidden state), fed the sampled token too; EAGLE-2 adds dynamic draft trees; EAGLE-3 predicts tokens from fused low/mid/high-level features</td><td>Yes (draft head)</td><td>Reported 3–6.5×; native in vLLM and SGLang</td></tr>
+    <tr><td><b>N-gram / SuffixDecoding</b></td><td>No model: match the recent suffix against the prompt and past outputs (a suffix tree) and copy what followed</td><td>None</td><td>Runs on the CPU at ~20 µs/token; great for repetitive work (code edits, agent loops, RAG, SQL)</td></tr>
+    <tr><td><b>DFlash</b></td><td>A block-diffusion drafter that fills a whole block of positions in one pass, conditioned on target hidden states</td><td>Yes</td><td>Drafting no longer costs one pass per token; reported ~5–6×</td></tr>
+    <tr><td><b>DSpark</b></td><td>DFlash-style parallel draft + a light sequential correction head + a confidence head that decides how much of the block is worth verifying</td><td>Yes</td><td>Fixes “suffix decay” (e.g. “Of problem” from mixing “Of course” and “No problem”)</td></tr>
+  </table>
+  <p><b>Adaptive</b> speculative decoding tunes the draft length at runtime instead of fixing γ (SGLang tracks a moving average of accepted length and switches between γ tiers like 1/3/7; AdaSpec predicts the best length under an SLO). Relaxing the acceptance rule (AdaSD) is faster but <b>lossy</b>. Practical tips: the draft model costs GPU memory, rejected drafts are wasted compute, and a draft fine-tuned on your traffic raises α.</p>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_004.jpg" alt=""><figcaption>Not all tokens are equally hard: a small LM drafts autoregressively, the large LM verifies in parallel.<span class="src">CS224N Lec 13, slide 4</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_010.jpg" alt=""><figcaption>The three cases (q ≥ p, q &lt; p accepted, rejected) and why the residual (q − p)₊ recovers the target distribution.<span class="src">CS224N Lec 13, slide 10</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_011.jpg" alt=""><figcaption>Speculative sampling is rejection sampling: 2–3× faster with identical outputs (T5-small → T5-XXL).<span class="src">CS224N Lec 13, slide 11</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_139.jpg" alt=""><figcaption>A draft LLM generates the next k tokens…<span class="src">CME295 Lecture 5, slide 139</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_145.jpg" alt=""><figcaption>…the target LLM verifies them all in one pass, and the next token comes for free.<span class="src">CME295 Lecture 5, slide 145</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_144.jpg" alt=""><figcaption>The sampling algorithm: accept, accept with probability T/D, or reject and resample from [T − D]₊.<span class="src">CME295 Lecture 5, slide 144</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l5_147.jpg" alt=""><figcaption>To work well the draft must be much faster and its distribution must align with the target's: knowledge distillation.<span class="src">CME295 Lecture 5, slide 147</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_151.jpg" alt=""><figcaption>Multi-token prediction: one LLM with several heads drafts several tokens at once.<span class="src">CME295 Lecture 5, slide 151</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l5_149.jpg" alt=""><figcaption>Knowledge distillation: the student matches the teacher's next-token distribution (KL), which is exactly what raises the acceptance rate (DistillSpec, Zhou et al., 2023).<span class="src">CME295 Lecture 5, slide 149</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_014.jpg" alt=""><figcaption>EAGLE 1 → 2 → 3: feature-level drafting, dynamic draft trees, fused multi-layer features.<span class="src">CS224N Lec 13, slide 14</span></figcaption></figure>
+  </div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l13_016.jpg" alt=""><figcaption>SuffixDecoding: suffix trees over the prompt and past outputs propose model-free drafts.<span class="src">CS224N Lec 13, slide 16 (Oliaro et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_018.jpg" alt=""><figcaption>SuffixDecoding vs EAGLE-3: model-free on CPU vs a trained head on GPU; repetitive vs open-ended tasks.<span class="src">CS224N Lec 13, slide 18</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l13_013.jpg" alt=""><figcaption>Support across vLLM, TensorRT-LLM, HF TGI, Transformers and SGLang.<span class="src">CS224N Lec 13, slide 13</span></figcaption></figure>
+  </div>
+
+  <h3 id="servingopt">The serving toolbox at a glance</h3>
+  <table>
+    <tr><th>Technique</th><th>Problem it attacks</th><th>Main idea</th><th>Lossless?</th></tr>
+    <tr><td>KV cache</td><td>Recomputing past keys/values</td><td>Store them once per token</td><td>Yes</td></tr>
+    <tr><td>GQA / MQA / MLA</td><td>KV cache size</td><td>Fewer or compressed K/V vectors per token</td><td>Architecture choice (set at training)</td></tr>
+    <tr><td>PagedAttention</td><td>Fragmented KV memory</td><td>Fixed-size blocks + block table</td><td>Yes</td></tr>
+    <tr><td>Continuous batching</td><td>GPU idle while short requests finish</td><td>Add/remove requests from the batch every step</td><td>Yes</td></tr>
+    <tr><td>Prefix caching</td><td>Re-prefilling shared prompts</td><td>Reuse KV blocks of common prefixes (system prompts, history)</td><td>Yes</td></tr>
+    <tr><td>FlashAttention</td><td>HBM traffic in attention</td><td>Tiling + fusion in SRAM</td><td>Yes (exact)</td></tr>
+    <tr><td>Speculative decoding</td><td>Sequential, memory-bound decode</td><td>Draft cheaply, verify in parallel</td><td>Yes (with the standard rule)</td></tr>
+    <tr><td>Quantisation (INT8, FP8, FP4)</td><td>Bytes per weight / per KV value</td><td>Lower precision</td><td>Approximately</td></tr>
+    <tr><td>Parallelism (TP/DP/EP), disaggregation</td><td>Model too large; prefill and decode interfere</td><td>Split across GPUs; separate prefill and decode pools</td><td>Yes</td></tr>
+  </table>
+  <div class="figrow"><figure class="fig"><img loading="lazy" src="figs/l5_154.jpg" alt=""><figcaption>Takeaways: make it fit by organising vectors better (PagedAttention) and making them fewer and smaller (GQA, MLA); make it fast by generating more tokens at once (speculative decoding, MTP).<span class="src">CME295 Lecture 5, slide 154</span></figcaption></figure>
+  <figure class="fig"><img loading="lazy" src="figs/l5_012.jpg" alt=""><figcaption>The two questions behind every technique in this section and in the training-at-scale section: how do we make it fit, and how do we make it fast?<span class="src">CME295 Lecture 5, slide 12</span></figcaption></figure></div>
+  <div class="vids"><span class="small">CME295 Lecture 5 (LLM Systems):</span> <a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4194s">69:54 inference intuition</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4318s">71:58 TTFT, TPOT, TTLT</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4503s">75:03 pricing</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4565s">76:05 arithmetic intensity</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4810s">80:10 roofline</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=4931s">82:11 KV cache</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=5053s">84:13 PagedAttention</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=5235s">87:15 MQA/GQA</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=5417s">90:17 MLA</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=5545s">92:25 speculative decoding</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=5728s">95:28 the proof</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=25KIyaeI_Fg&t=6297s">104:57 distilled drafts &amp; MTP</a></div>
+  <div class="small">Further reading: Modular's <a target="_blank" href="https://handbook.modular.com/llm-inference-basics/what-is-llm-inference/">LLM inference handbook</a> (what inference is, training vs inference, metrics, PagedAttention, speculative decoding, FlashAttention).</div>
+  <div class="quiz"><span class="qt">Inference and serving</span>
+    <div class="qblock" data-ans="1"><div class="q">Why is decoding a single sequence (batch 1) memory-bound?</div>
+      <button class="opt">The KV cache must be recomputed every step</button>
+      <button class="opt">Every weight is read from HBM to do only ~2 FLOPs per sequence, so arithmetic intensity ≈ batch size ≈ 1, far below the ridge point</button>
+      <button class="opt">The softmax over the vocabulary is too large</button>
+      <div class="expl">Prefill reuses each weight for every prompt token (intensity ≈ n); decode uses it once per sequence. Batching or speculative decoding raises the work per byte.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">A request has TTFT = 100 ms, E2EL = 2,100 ms and 201 output tokens. What is its TPOT?</div>
+      <button class="opt">10 ms per token</button>
+      <button class="opt">10.4 ms per token</button>
+      <button class="opt">9.95 ms per token</button>
+      <div class="expl">TPOT = (E2EL − TTFT)/(N − 1) = 2,000/200 = 10 ms.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">In speculative decoding the draft gives a token p = 0.6 and the target q = 0.3. What happens?</div>
+      <button class="opt">Always rejected, because the target likes it less</button>
+      <button class="opt">Always accepted, because the draft proposed it</button>
+      <button class="opt">Accepted with probability 0.3/0.6 = 0.5; if rejected, a token is resampled from (q − p)₊ and the round ends</button>
+      <div class="expl">This rule is exactly what makes the output distribution equal the target's.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">What does PagedAttention mainly fix?</div>
+      <button class="opt">The O(n²) cost of the attention matrix</button>
+      <button class="opt">KV-cache memory wasted by worst-case contiguous reservations (fragmentation)</button>
+      <button class="opt">The accuracy loss of quantised models</button>
+      <div class="expl">It's a memory allocator: fixed-size blocks and a block table, like OS paging. FlashAttention is the one that attacks attention's memory traffic.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">Why does top-p usually beat top-k?</div>
+      <button class="opt">It adapts the number of candidate tokens to how confident the model is</button>
+      <button class="opt">It is deterministic</button>
+      <button class="opt">It never samples low-probability tokens, even when the distribution is flat</button>
+      <div class="expl">A fixed k cuts too much from flat distributions and too little from peaked ones; the nucleus grows and shrinks with the distribution.</div></div>
+  </div>
+</section>
+
+<!-- ======================= 15. CHEAT SHEET ======================= -->
 <section class="stage" id="s-sheet" data-stage="Review">
   <span class="stage-tag" style="background:var(--s0)">Review</span>
-  <h2>13 · Cheat sheet: every loss on one page</h2>
+  <h2>15 · Cheat sheet: every loss on one page</h2>
   <table>
     <tr><th>Stage</th><th>Loss / objective</th><th>One-line intuition</th></tr>
     <tr><td>Pretraining (decoder)</td><td>$-\frac1T\sum_t\log p_\theta(x_t\mid x_{&lt;t})$</td><td>Fine for being surprised by the next token</td></tr>
@@ -1461,6 +2193,21 @@ loss.backward(); optimizer.step()</pre>
     <tr><td>DPO</td><td>$-\log\sigma\big(\beta\log\frac{\pi_\theta(y_w)}{\pi_{\text{ref}}(y_w)}-\beta\log\frac{\pi_\theta(y_l)}{\pi_{\text{ref}}(y_l)}\big)$</td><td>The model is its own reward model</td></tr>
     <tr><td>GRPO</td><td>$\hat A_i=\frac{r_i-\text{mean}}{\text{std}}$ + PPO clip + KL</td><td>Grade on a curve; no critic</td></tr>
     <tr><td>On-policy distillation</td><td>$\mathbb E_{y\sim\pi_\theta}\sum_t\mathbb D_{\text{KL}}(\pi_\theta\|\pi_T)$</td><td>Tutor checks each step of <i>your</i> work</td></tr>
+    <tr><td>GAE (PPO critic)</td><td>$\delta_t=r_t+\gamma V(s_{t+1})-V(s_t)$, $\hat A_t=\sum_l(\gamma\lambda)^l\delta_{t+l}$</td><td>Spread the end reward back over the tokens</td></tr>
+    <tr><td>DAPO</td><td>$\frac{1}{\sum_i|o_i|}\sum_i\sum_t$, clip $[1-\epsilon_\text{low},1+\epsilon_\text{high}]$, keep $0&lt;\#\text{correct}&lt;G$</td><td>Every token counts equally; explore; skip dead groups</td></tr>
+    <tr><td>Forward vs reverse KL</td><td>$\mathrm{KL}(P\|Q)$ vs $\mathrm{KL}(Q\|P)$</td><td>Cover every mode vs lock onto one</td></tr>
+  </table>
+  <h3 id="sysformulas">Systems and inference formulas</h3>
+  <table>
+    <tr><th>Quantity</th><th>Formula</th><th>One-line intuition</th></tr>
+    <tr><td>Training memory</td><td>≈ 16 bytes/param (BF16 weights + grads, FP32 master + Adam $m,v$) + activations; ZeRO-3: $16/N$</td><td>A 7B model needs ~112 GB before activations</td></tr>
+    <tr><td>Online softmax (FlashAttention)</td><td>$m_{t+1}=\max(m_t,s_{t+1})$, $N_{t+1}=e^{m_t-m_{t+1}}N_t+e^{s_{t+1}-m_{t+1}}v_{t+1}$, same for $D$; $o=N/D$</td><td>Exact attention, never materialise $n\times n$</td></tr>
+    <tr><td>Pipeline bubble</td><td>$\frac{p-1}{m+p-1}$</td><td>More micro-batches, less idle time</td></tr>
+    <tr><td>Request latency</td><td>$T_\text{queue}+T_\text{prefill}+(O-1)\,\text{TPOT}$; $\text{TPOT}=\frac{\text{E2EL}-\text{TTFT}}{N-1}$</td><td>Prompt is parallel, output is sequential</td></tr>
+    <tr><td>Roofline</td><td>$P=\min(P_\text{max},\,I\cdot B_\text{HBM})$, $I^\star=P_\text{max}/B_\text{HBM}$</td><td>Decode (I ≈ batch) is memory-bound; prefill (I ≈ n) compute-bound</td></tr>
+    <tr><td>KV cache</td><td>$2\cdot n_\text{layers}\cdot n_\text{kv}\cdot d_\text{head}\cdot\text{bytes}$ per token; GQA saves $1-g/h$</td><td>~128 KiB/token for an 8B model</td></tr>
+    <tr><td>Speculative decoding</td><td>accept w.p. $\min(1,q/p)$, else resample from $(q-p)_+$; $\tau=\frac{1-\alpha^{\gamma+1}}{1-\alpha}$</td><td>Lossless; speed comes from high acceptance α</td></tr>
+    <tr><td>Top-p / temperature</td><td>smallest set with $\sum p\ge p_0$; $P_\tau\propto e^{s/\tau}$</td><td>Cut the tail adaptively; sharpen or flatten</td></tr>
   </table>
   <div class="quiz"><span class="qt">Final exam: put it all together</span>
     <div class="qblock" data-ans="3"><div class="q">Which order is correct for a modern LLM?</div>
@@ -1487,8 +2234,14 @@ loss.backward(); optimizer.step()</pre>
       <button class="opt">QLoRA: a 4-bit base (≈7 GB) plus LoRA adapters, then serve the base with the merged or hot-swapped adapter</button>
       <button class="opt">Prompt tuning only</button>
       <div class="expl">Full FT needs about 16 B/param ≈ 200 GB; 5,000 examples don't fit in a context window; prompt tuning is weak below about 10B and leaves performance on the table.</div></div>
+    <div class="qblock" data-ans="3"><div class="q">Your chatbot's TTFT is fine but users complain the text streams slowly, and the GPU sits at 5% compute utilisation. What helps most?</div>
+      <button class="opt">A bigger reward model</button>
+      <button class="opt">Longer prompts</button>
+      <button class="opt">Removing the KV cache</button>
+      <button class="opt">Speculative decoding (or larger decode batches): decode is memory-bound, so use the idle compute to verify several drafted tokens per pass</button>
+      <div class="expl">Slow streaming = high TPOT. Spare compute + memory-bound decode is exactly the situation speculative decoding exploits, losslessly.</div></div>
   </div>
-  <p class="small" style="margin-top:30px">Built from: CME295 Lecture 3 slides and video (Amidi &amp; Amidi), CS224N Lectures 6–7 (Diyi Yang), CS224N Lecture 9 “Efficient Adaptation” (prompting, PEFT), the CS224N 2023 Lecture 10 video (Jesse Mu), the Hugging Face PEFT blog (Mangrulkar &amp; Paul, 2023), the Witteveen and Pattnaik PEFT/LoRA videos, Devlin et al. 2018 (BERT), Ouyang et al. 2022 (InstructGPT), Rafailov et al. 2023 (DPO), and Zachary Huang's post-training video. Figures are reproduced from those sources for personal study.</p>
+  <p class="small" style="margin-top:30px">Built from: CME295 Lecture 3 slides and video (Amidi &amp; Amidi), CS224N Lectures 6–7 (Diyi Yang), CS224N Lecture 9 “Efficient Adaptation” (prompting, PEFT), the CS224N 2023 Lecture 10 video (Jesse Mu), the Hugging Face PEFT blog (Mangrulkar &amp; Paul, 2023), the Witteveen and Pattnaik PEFT/LoRA videos, Devlin et al. 2018 (BERT), Ouyang et al. 2022 (InstructGPT), Rafailov et al. 2023 (DPO), Zachary Huang's post-training and on-policy distillation videos, CME295 Lectures 5–6 (LLM systems, reasoning), CS224N 2026 Lectures 12–13 (Yejin Choi, reasoning), and Modular's LLM inference handbook. Figures are reproduced from those sources for personal study.</p>
 </section>
 
 </main>
