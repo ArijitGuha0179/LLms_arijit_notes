@@ -1031,3 +1031,240 @@ function initSpec() {
 window.addEventListener("DOMContentLoaded", () => {
   [initMem, initOnline, initPipe, initRopeRel, initGAE, initAsync, initTTC, initFKL, initDecode, initMetrics, initRoofline, initKV, initPaged, initSpec].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
 });
+
+/* ================= Evaluation widgets (CME295 Lecture 7) ================= */
+
+/* ---------- Cohen's kappa ---------- */
+function initKappa() {
+  const w = $("#w-kappa"); if (!w) return;
+  const P = { real: [45, 5, 8, 42], lazy: [81, 9, 9, 1], coin: [25, 25, 25, 25], opp: [5, 45, 40, 10] };
+  let m = P.lazy.slice();
+  const build = () => {
+    $(".tbl", w).innerHTML = `<table style="width:auto;font-size:14px"><tr><th></th><th>Rater 2: Good</th><th>Rater 2: Bad</th></tr>
+      <tr><th>Rater 1: Good</th><td><input type="number" min="0" data-i="0" style="width:70px"></td><td><input type="number" min="0" data-i="1" style="width:70px"></td></tr>
+      <tr><th>Rater 1: Bad</th><td><input type="number" min="0" data-i="2" style="width:70px"></td><td><input type="number" min="0" data-i="3" style="width:70px"></td></tr></table>`;
+    $$(".tbl input", w).forEach(x => { x.value = m[+x.dataset.i]; x.oninput = () => { m[+x.dataset.i] = Math.max(0, +x.value || 0); calc(); }; });
+    calc();
+  };
+  const calc = () => {
+    const [a, b, c, d] = m, n = a + b + c + d || 1;
+    const po = (a + d) / n, r1g = (a + b) / n, r2g = (a + c) / n, pe = r1g * r2g + (1 - r1g) * (1 - r2g);
+    const k = pe === 1 ? 0 : (po - pe) / (1 - pe);
+    const lab = k < 0 ? "worse than chance" : k < 0.2 ? "slight (≈ chance)" : k < 0.4 ? "fair" : k < 0.6 ? "moderate" : k < 0.8 ? "substantial" : "almost perfect";
+    $(".out", w).textContent = `Observed agreement  p_o = (${a} + ${d}) / ${n} = ${po.toFixed(3)}\n` +
+      `Rater 1 says Good ${(100 * r1g).toFixed(0)}%, rater 2 says Good ${(100 * r2g).toFixed(0)}%\n` +
+      `Chance agreement    p_e = ${r1g.toFixed(2)}×${r2g.toFixed(2)} + ${(1 - r1g).toFixed(2)}×${(1 - r2g).toFixed(2)} = ${pe.toFixed(3)}\n` +
+      `κ = (p_o − p_e)/(1 − p_e) = ${k.toFixed(3)}  → ${lab}` +
+      (po > 0.75 && k < 0.2 ? `\nHigh raw agreement, but almost all of it is what two raters ignoring the text would get.` : "");
+  };
+  radio(w, "button[data-k]", bt => { m = P[bt.dataset.k].slice(); build(); }); build();
+}
+
+/* ---------- BLEU / ROUGE / METEOR ---------- */
+function initNgram() {
+  const w = $("#w-ngram"); if (!w) return;
+  const ref0 = "a plush teddy bear can comfort a child during bedtime";
+  const P = {
+    same: ref0,
+    para: "many youngsters rest more easily at night when they cuddle a gentle toy companion",
+    salad: "bedtime during child a comfort can bear teddy plush a",
+    short: "a teddy bear",
+    repeat: "the the the the the the"
+  };
+  const tok = s => s.toLowerCase().replace(/[^a-z0-9' ]/g, " ").split(/\s+/).filter(Boolean);
+  const grams = (t, n) => { const m = new Map(); for (let i = 0; i + n <= t.length; i++) { const g = t.slice(i, i + n).join(" "); m.set(g, (m.get(g) || 0) + 1); } return m; };
+  const lcs = (a, b) => { const d = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0)); for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = a[i - 1] === b[j - 1] ? d[i - 1][j - 1] + 1 : Math.max(d[i - 1][j], d[i][j - 1]); return d[a.length][b.length]; };
+  const calc = () => {
+    const r = tok($(".ref", w).value), c = tok($(".cand", w).value), N = +$(".N", w).value; $(".Nv", w).textContent = N;
+    if (!r.length || !c.length) { $(".out", w).textContent = "Type a reference and an output."; return; }
+    const ps = [], lines = [];
+    for (let n = 1; n <= 4; n++) {
+      const gc = grams(c, n), gr = grams(r, n); let match = 0, tot = 0;
+      gc.forEach((v, g) => { tot += v; match += Math.min(v, gr.get(g) || 0); });
+      const p = tot ? match / tot : 0; ps.push(p); lines.push(`p${n} = ${match}/${tot} = ${p.toFixed(3)}`);
+    }
+    const bp = Math.min(1, Math.exp(1 - r.length / c.length));
+    const used = ps.slice(0, N), bleu = used.some(p => p === 0) ? 0 : bp * Math.exp(used.reduce((s, p) => s + Math.log(p), 0) / N);
+    const rec = n => { const gc = grams(c, n), gr = grams(r, n); let m = 0, t = 0; gr.forEach((v, g) => { t += v; m += Math.min(v, gc.get(g) || 0); }); return t ? m / t : 0; };
+    const L = lcs(r, c), rl = L / r.length, pl = L / c.length, fl = rl + pl ? 2 * rl * pl / (rl + pl) : 0;
+    // METEOR (exact unigram matching, greedy left-to-right alignment)
+    const usedR = new Array(r.length).fill(false), align = [];
+    c.forEach((wd, i) => { const j = r.findIndex((x, k) => !usedR[k] && x === wd); if (j >= 0) { usedR[j] = true; align.push([i, j]); } });
+    const um = align.length; let met = 0, chunks = 0, Pm = 0, Rm = 0, Fm = 0, pen = 0;
+    if (um) {
+      chunks = 1; for (let k = 1; k < um; k++) if (!(align[k][0] === align[k - 1][0] + 1 && align[k][1] === align[k - 1][1] + 1)) chunks++;
+      Pm = um / c.length; Rm = um / r.length; const al = 0.9; Fm = Pm * Rm / (al * Pm + (1 - al) * Rm); pen = 0.5 * Math.pow(chunks / um, 3); met = Fm * (1 - pen);
+    }
+    $(".out", w).textContent = `Clipped n-gram precisions: ${lines.join("   ")}\n` +
+      `Brevity penalty BP = min(1, e^(1 − ${r.length}/${c.length})) = ${bp.toFixed(3)}\n` +
+      `BLEU-${N} = ${bleu.toFixed(3)}${used.some(p => p === 0) ? "   (some p_n = 0, so the geometric mean is 0: real toolkits add smoothing)" : ""}\n` +
+      `ROUGE-1 recall = ${rec(1).toFixed(3)}   ROUGE-2 recall = ${rec(2).toFixed(3)}   ROUGE-L F1 = ${fl.toFixed(3)} (LCS = ${L} words)\n` +
+      `METEOR (exact matches only): P = ${Pm.toFixed(2)}, R = ${Rm.toFixed(2)}, F_mean = ${Fm.toFixed(3)}, ${chunks} chunk(s) / ${um} matches → penalty ${pen.toFixed(3)} → ${met.toFixed(3)}`;
+  };
+  const set = k => { $(".ref", w).value = ref0; $(".cand", w).value = P[k]; calc(); };
+  [".ref", ".cand", ".N"].forEach(s => $(s, w).oninput = calc);
+  radio(w, "button[data-p]", bt => set(bt.dataset.p)); set("para");
+}
+
+/* ---------- biased LLM judge ---------- */
+function initJudge() {
+  const w = $("#w-judge"); if (!w) return;
+  const upd = () => {
+    const t = +$(".t", w).value, acc = +$(".acc", w).value, pos = +$(".pos", w).value, verb = +$(".verb", w).value;
+    $(".tv", w).textContent = Math.round(100 * t) + "%"; $(".accv", w).textContent = acc.toFixed(2); $(".posv", w).textContent = pos.toFixed(2); $(".verbv", w).textContent = verb.toFixed(2);
+    // exact expectations. Judge: w.p. pos picks slot 1; else w.p. verb picks B (longer); else picks the truly better one w.p. acc.
+    const fair = t * acc + (1 - t) * (1 - acc);                 // P(says A) from content alone
+    const rest = (1 - pos) * ((1 - verb) * fair);               // content-driven A votes
+    const aFirst = pos + rest, bFirst = rest;                    // A shown first / B shown first
+    const swapA = (aFirst + bFirst) / 2;
+    const flip = pos;                                           // share of pairs whose verdict depends on order (slot-driven)
+    const row = (lab, v, col) => `<div style="font-family:var(--mono);font-size:13px"><span style="display:inline-block;width:250px">${lab}</span>${hbar(v, col, 320)} ${(100 * v).toFixed(1)}%</div>`;
+    $(".bars", w).innerHTML = row("truth: A better", t, "#2e9a52") + row("judge, A always shown first", aFirst, "#d97706") + row("judge, B always shown first", bFirst, "#d97706") + row("judge, both orders averaged", swapA, "#2563eb") + row("unbiased judge (same accuracy)", fair, "#9ca3af");
+    $(".out", w).textContent = `Reported win rate for A swings from ${(100 * bFirst).toFixed(0)}% to ${(100 * aFirst).toFixed(0)}% just by changing the order.\n` +
+      `Averaging both orders removes the position effect (${(100 * swapA).toFixed(1)}%), but not verbosity bias` + (verb > 0 ? `: B still gets ${(100 * verb * (1 - pos)).toFixed(0)}% of verdicts for being long.` : ".") +
+      `\nAbout ${(100 * flip).toFixed(0)}% of verdicts flip when you swap: report those as ties.` +
+      (acc < 0.75 ? `\nLow accuracy pulls every estimate toward 50%: calibrate the judge against human labels.` : "");
+  };
+  [".t", ".acc", ".pos", ".verb"].forEach(s => $(s, w).oninput = upd); upd();
+}
+
+/* ---------- agent trace diagnosis ---------- */
+function initDiag() {
+  const w = $("#w-diag"); if (!w) return;
+  const M = ["Doesn't use a tool", "Hallucinates a tool", "Uses the wrong tool", "Wrong argument", "Tool: wrong response / error", "Tool: no response", "Response generation error"];
+  const C = [
+    { t: `user: Find a teddy bear shop near me!\ntools: find_teddy_bear(location), send_message(recipient, text), get_location()\nassistant → find_bear(location=(37.42,-122.17))\nruntime: ERROR unknown tool "find_bear"`, a: 1, e: "The model called a tool that doesn't exist. Causes: model too weak, illogical API names, unclear instructions → upgrade the model, rename the API, improve instructions." },
+    { t: `user: Find a teddy bear shop near me!\ntools: find_teddy_bear(location), get_location()\nassistant → find_teddy_bear(location=(0,0))\nruntime: {"results": []}\nassistant: There are no teddy bear shops near you.`, a: 3, e: "The location could not be inferred from context, so the model made one up. Remedy: let it call get_location() first (a helper tool) or put the location in the context." },
+    { t: `user: Find a teddy bear shop near me! (location: Palo Alto)\ntools: find_teddy_bear(location), send_message(recipient, text)\nassistant → send_message(recipient="LocalBusiness", text="may I buy a teddy bear?")`, a: 2, e: "A tool exists for the task but the model (or the tool router) picked another one. Remedy: retrain the router, SFT, or clarify the tool descriptions." },
+    { t: `user: Find a teddy bear shop near me! (location: Palo Alto)\ntools: find_teddy_bear(location)\nassistant → find_teddy_bear(location=(37.44,-122.16))\nruntime: (nothing returned)\nassistant: The closest shop is "Bear Necessities" on University Ave!`, a: 5, e: "The tool returned nothing and the final answer was hallucinated. Remedy: always return something (even {}), and emit meaningful tool outputs." },
+    { t: `user: Find a teddy bear shop near me! (location: Palo Alto)\ntools: find_teddy_bear(location)\nassistant: Sorry, I don't know where you can find one.`, a: 0, e: "The model answered directly without calling the available tool. Causes: tool router error, or the model doesn't know how to use the tool → retrain the router / SFT / better tool prompt." },
+    { t: `user: Find a teddy bear shop near me! (location: Palo Alto)\nassistant → find_teddy_bear(location=(37.44,-122.16))\nruntime: { ...38 KB of store metadata, hours, inventory, reviews... "name": "Teddy's Toys" ... }\nassistant: I didn't find any teddy bear shop near you.`, a: 6, e: "The tool worked; the final answer contradicts it. Causes: weak grounding, the tool output spams the context window, or the format isn't meaningful → upgrade the synthesiser, trim the output, make it descriptive." },
+    { t: `user: Find a teddy bear shop near me! (location: Palo Alto)\nassistant → find_teddy_bear(location=(37.44,-122.16))\nruntime: ValueError: could not parse coordinates\nassistant: Something went wrong, please try again.`, a: 4, e: "Arguments were fine; the backend failed. Remedy: fix the tool implementation (a legitimate error should say what is wrong)." }
+  ];
+  let i = 0;
+  const show = () => {
+    const c = C[i]; $(".cnt", w).textContent = `trace ${i + 1} / ${C.length}`; $(".trace", w).textContent = c.t; $(".out", w).textContent = "Which failure mode is this?";
+    $(".opts", w).innerHTML = M.map((m, k) => `<button data-k="${k}">${m}</button>`).join("");
+    $$(".opts button", w).forEach(b => b.onclick = () => {
+      const ok = +b.dataset.k === c.a; b.classList.toggle("on", true);
+      b.style.borderColor = ok ? "#2e9a52" : "#d64545";
+      $(".out", w).textContent = (ok ? "✓ Right: " : `✗ Not quite. It's “${M[c.a]}”. `) + c.e;
+    });
+  };
+  $(".prev", w).onclick = () => { i = (i + C.length - 1) % C.length; show(); };
+  $(".next", w).onclick = () => { i = (i + 1) % C.length; show(); }; show();
+}
+
+/* ---------- AA-Omniscience abstention ---------- */
+function initOmni() {
+  const w = $("#w-omni"); if (!w) return;
+  const c = $("canvas", w);
+  const conf = kn => { const a = []; let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647; for (let i = 0; i < 400; i++) { const u = rnd(), v = rnd(); a.push(Math.min(0.999, Math.max(0.001, kn + (u + v - 1) * 0.7))); } return a; };
+  const score = (cs, th, over) => { let cor = 0, inc = 0, abs = 0; cs.forEach(p => { const acc = over ? Math.max(0, p - 0.25) : p; if (p >= th) { cor += acc; inc += 1 - acc; } else abs++; }); const n = cs.length; return { cor: cor / n, inc: inc / n, abs: abs / n, idx: (cor - inc) / n }; };
+  const draw = () => {
+    const kn = +$(".kn", w).value, th = +$(".th", w).value, over = $(".over", w).checked;
+    $(".knv", w).textContent = kn.toFixed(2); $(".thv", w).textContent = th.toFixed(2);
+    const cs = conf(kn), x = cv(c), L = 50, B = 30, Wd = c.width - L - 170, Ht = c.height - B - 15;
+    const ths = Array.from({ length: 21 }, (_, i) => i / 20), S = ths.map(t => score(cs, t, over));
+    const Y = v => 15 + Ht * (1 - (v + 1) / 2), X = t => L + t * Wd;
+    x.strokeStyle = line(); x.fillStyle = mut(); x.font = "12px sans-serif";
+    [-1, -0.5, 0, 0.5, 1].forEach(v => { x.beginPath(); x.moveTo(L, Y(v)); x.lineTo(L + Wd, Y(v)); x.stroke(); x.fillText(v.toFixed(1), 14, Y(v) + 4); });
+    [0, 0.25, 0.5, 0.75, 1].forEach(t => x.fillText(t.toFixed(2), X(t) - 12, c.height - 12));
+    x.fillText("confidence threshold for answering", L + Wd / 2 - 90, c.height - 1);
+    const ser = [["accuracy (wrong = 0)", "#9ca3af", s => s.cor], ["Omniscience score (+1/−1/0)", "#2563eb", s => s.idx], ["hallucination share", "#d64545", s => s.inc]];
+    ser.forEach(([n, col, f], k) => { x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath(); S.forEach((s, i) => i ? x.lineTo(X(ths[i]), Y(f(s))) : x.moveTo(X(ths[i]), Y(f(s)))); x.stroke(); x.fillStyle = col; x.fillRect(L + Wd + 12, 20 + k * 20, 12, 12); x.fillStyle = ink(); x.fillText(n, L + Wd + 28, 30 + k * 20); });
+    x.lineWidth = 1; x.strokeStyle = ink(); x.setLineDash([4, 4]); x.beginPath(); x.moveTo(X(th), 15); x.lineTo(X(th), 15 + Ht); x.stroke(); x.setLineDash([]);
+    const s = score(cs, th, over), best = ths[S.reduce((bi, v, i) => v.idx > S[bi].idx ? i : bi, 0)];
+    $(".out", w).textContent = `Threshold ${th.toFixed(2)}: answers ${(100 * (1 - s.abs)).toFixed(0)}% of questions, correct ${(100 * s.cor).toFixed(1)}%, wrong ${(100 * s.inc).toFixed(1)}%, “I don't know” ${(100 * s.abs).toFixed(0)}%\n` +
+      `Omniscience score = correct − wrong = ${(100 * s.idx).toFixed(1)}   (plain accuracy would be ${(100 * s.cor).toFixed(1)})\n` +
+      `Best threshold here ≈ ${best.toFixed(2)}` + (over ? " (higher than 0.5: an overconfident model must discount its own confidence)." : " (≈ 0.5: answer only when more likely right than wrong).");
+  };
+  [".kn", ".th", ".over"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- index re-weighting ---------- */
+function initIndex() {
+  const w = $("#w-index"); if (!w) return;
+  const M = [["Model Aurora", [72, 55, 60, 48], "#2563eb"], ["Model Basalt", [50, 70, 58, 52], "#d97706"], ["Model Cirrus", [58, 52, 78, 45], "#059669"], ["Model Delta", [55, 50, 52, 74], "#db2777"]];
+  const upd = () => {
+    const ws = ["wG", "wK", "wC", "wS"].map(k => +$("." + k, w).value); ["wG", "wK", "wC", "wS"].forEach((k, i) => $("." + k + "v", w).textContent = ws[i]);
+    const tot = ws.reduce((a, b) => a + b, 0) || 1;
+    const sc = M.map(([n, s, col]) => [n, s.reduce((a, v, i) => a + v * ws[i], 0) / tot, col, s]).sort((a, b) => b[1] - a[1]);
+    $(".bars", w).innerHTML = sc.map(([n, v, col, s], r) => `<div style="font-family:var(--mono);font-size:13px"><span style="display:inline-block;width:150px">${r + 1}. ${n}</span>${hbar(v / 80, col, 320)} ${v.toFixed(1)} <span class="small">(G ${s[0]} · K ${s[1]} · C ${s[2]} · S ${s[3]})</span></div>`).join("");
+    $(".out", w).textContent = `Weights: General ${(100 * ws[0] / tot).toFixed(0)}%, Knowledge ${(100 * ws[1] / tot).toFixed(0)}%, Coding ${(100 * ws[2] / tot).toFixed(0)}%, Science ${(100 * ws[3] / tot).toFixed(0)}%. #1 is ${sc[0][0]}.\nSame models, same benchmark scores: a different weighting crowns a different winner. Check the weights match your use case.`;
+  };
+  $$("input", w).forEach(x => x.oninput = upd); upd();
+}
+
+/* ---------- Pareto frontier ---------- */
+function initPareto() {
+  const w = $("#w-pareto"); if (!w) return;
+  const c = $("canvas", w); const base = [[0.3, 38], [0.8, 45], [1.5, 52], [3, 50], [4, 61], [9, 66], [12, 60], [25, 72], [40, 70], [80, 74], [6, 42], [18, 55]];
+  let pts;
+  const L = 55, B = 35, lx0 = -1, lx1 = 2.2, y0 = 30, y1 = 80;
+  const X = v => L + (Math.log10(v) - lx0) / (lx1 - lx0) * (c.width - L - 15), Y = v => 12 + (c.height - B - 12) * (1 - (v - y0) / (y1 - y0));
+  const frontier = () => pts.filter(p => !pts.some(q => q !== p && q[0] <= p[0] && q[1] >= p[1] && (q[0] < p[0] || q[1] > p[1])));
+  const draw = (msg) => {
+    const x = cv(c); x.strokeStyle = line(); x.fillStyle = mut(); x.font = "12px sans-serif";
+    for (let e = -1; e <= 2; e++) { x.beginPath(); x.moveTo(X(10 ** e), 12); x.lineTo(X(10 ** e), c.height - B); x.stroke(); x.fillText("$" + (10 ** e), X(10 ** e) - 10, c.height - B + 15); }
+    for (let v = 30; v <= 80; v += 10) { x.beginPath(); x.moveTo(L, Y(v)); x.lineTo(c.width - 15, Y(v)); x.stroke(); x.fillText(v, 25, Y(v) + 4); }
+    x.fillText("cost per task (log scale) →", c.width / 2 - 70, c.height - 4); x.save(); x.translate(12, c.height / 2 + 30); x.rotate(-Math.PI / 2); x.fillText("quality index →", 0, 0); x.restore();
+    const F = frontier().sort((a, b) => a[0] - b[0]);
+    x.strokeStyle = "#2e9a52"; x.lineWidth = 2.5; x.beginPath(); F.forEach((p, i) => { if (i) { x.lineTo(X(p[0]), Y(F[i - 1][1])); } i ? x.lineTo(X(p[0]), Y(p[1])) : x.moveTo(X(p[0]), Y(p[1])); }); x.stroke(); x.lineWidth = 1;
+    pts.forEach(p => { const on = F.includes(p); x.fillStyle = on ? "#2e9a52" : "#9ca3af"; x.beginPath(); x.arc(X(p[0]), Y(p[1]), p[2] ? 8 : 6, 0, 7); x.fill(); if (p[2]) { x.strokeStyle = ink(); x.stroke(); } });
+    $(".out", w).textContent = `${F.length} of ${pts.length} models are on the frontier (green): nothing else is both cheaper and better.\nGrey models are dominated: for each, some green model gives more quality for less money.` + (msg ? "\n" + msg : "");
+  };
+  c.onclick = e => {
+    const r = c.getBoundingClientRect(), px = (e.clientX - r.left) * c.width / r.width, py = (e.clientY - r.top) * c.height / r.height;
+    const cost = 10 ** (lx0 + (px - L) / (c.width - L - 15) * (lx1 - lx0)), q = y0 + (1 - (py - 12) / (c.height - B - 12)) * (y1 - y0);
+    if (px < L || q < y0 || q > y1) return;
+    const before = frontier(); const p = [cost, q, true]; pts.push(p); const after = frontier(), on = after.includes(p);
+    const dom = before.filter(o => !after.includes(o)).length;
+    draw(`New model: $${cost.toFixed(2)}/task, quality ${q.toFixed(0)} → ${on ? `on the frontier${dom ? `, and it knocks ${dom} model(s) off it` : ""}` : "dominated: another model is cheaper and at least as good"}.`);
+  };
+  $(".reset", w).onclick = () => { pts = base.map(p => p.slice()); draw(); };
+  pts = base.map(p => p.slice()); w._redraw = () => draw(); draw();
+}
+
+/* ---------- Elo arena ---------- */
+function initElo() {
+  const w = $("#w-elo"); if (!w) return;
+  const names = ["Strong", "Good", "Lucky", "Weak"], truth = [1250, 1100, 1000, 750];
+  let R, W, G, log = "";
+  const reset = () => { R = [1000, 1000, 1000, 1000]; W = [0, 0, 0, 0]; G = [0, 0, 0, 0]; log = ""; };
+  const E = (a, b) => 1 / (1 + Math.pow(10, (R[b] - R[a]) / 400));
+  const play = (a, b, s) => {
+    const K = +$(".K", w).value, ea = E(a, b), d = s - ea;
+    R[a] += K * d; R[b] -= K * d; G[a]++; G[b]++; W[a] += s; W[b] += 1 - s;
+    return `${names[a]} (E = ${ea.toFixed(2)}) vs ${names[b]}: S = ${s} → Δ = ${d >= 0 ? "+" : ""}${d.toFixed(2)}, ${names[a]} ${d >= 0 ? "+" : ""}${(K * d).toFixed(1)}, ${names[b]} ${d >= 0 ? "−" : "+"}${Math.abs(K * d).toFixed(1)}`;
+  };
+  const outcome = (a, b) => { const p = 1 / (1 + Math.pow(10, (truth[b] - truth[a]) / 400)); const u = Math.random(); return u < 0.1 ? 0.5 : (Math.random() < p ? 1 : 0); };
+  const pair = () => {
+    if ($(".sched", w).value === "easy" && Math.random() < 0.5) return Math.random() < 0.5 ? [2, 3] : [3, 2];
+    let a = Math.floor(Math.random() * 4), b; do b = Math.floor(Math.random() * 4); while (b === a);
+    if ($(".sched", w).value === "easy" && (a === 2 || b === 2)) return [2, 3];
+    return [a, b];
+  };
+  const draw = () => {
+    $(".Kv", w).textContent = $(".K", w).value;
+    const order = [0, 1, 2, 3].sort((a, b) => R[b] - R[a]);
+    $(".tbl", w).innerHTML = `<table style="width:auto;font-size:14px;font-family:var(--mono)"><tr><th>model</th><th>Elo</th><th>games</th><th>raw win rate</th><th>hidden true strength</th></tr>` +
+      order.map(i => `<tr><td>${names[i]}</td><td><b>${R[i].toFixed(0)}</b></td><td>${G[i]}</td><td>${G[i] ? (100 * W[i] / G[i]).toFixed(0) + "%" : "—"}</td><td>${truth[i]}</td></tr>`).join("") + "</table>";
+    $(".out", w).textContent = log || "Play some battles. Outcomes are sampled from the hidden strengths (10% ties).";
+  };
+  const opts = names.map((n, i) => `<option value="${i}">${n}</option>`).join("");
+  $(".ma", w).innerHTML = opts; $(".mb", w).innerHTML = opts; $(".mb", w).value = 3;
+  $(".one", w).onclick = () => { const [a, b] = pair(); log = play(a, b, outcome(a, b)); draw(); };
+  $(".many", w).onclick = () => {
+    for (let i = 0; i < 200; i++) { const [a, b] = pair(); play(a, b, outcome(a, b)); }
+    log = "200 battles played." + ($(".sched", w).value === "easy" ? `\n“Lucky” mostly beats “Weak”, so its raw win rate is inflated (${(100 * W[2] / Math.max(1, G[2])).toFixed(0)}%), but Elo only rewards wins beyond expectation: its rating stays near its true level.` : "\nRatings drift toward the hidden strengths; their gaps, not absolute values, are what matter.");
+    draw();
+  };
+  $(".reset", w).onclick = () => { reset(); draw(); };
+  $$("button[data-r]", w).forEach(b => b.onclick = () => { const a = +$(".ma", w).value, c = +$(".mb", w).value; if (a === c) { log = "Pick two different models."; draw(); return; } log = play(a, c, +b.dataset.r); draw(); });
+  $(".K", w).oninput = draw; reset(); draw();
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  [initKappa, initNgram, initJudge, initDiag, initOmni, initIndex, initPareto, initElo].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
+});

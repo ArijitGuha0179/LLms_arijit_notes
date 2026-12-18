@@ -22,8 +22,8 @@
 
 <header>
   <h1>LLMs</h1>
-  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → (training at scale on GPUs) → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents → inference &amp; serving</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
-  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), CME295 Lecture 5 “LLM Systems” and Lecture 6 “LLM Reasoning” (slides + videos), CS224N 2026 Lectures 12–13 “Reasoning” (decoding, R1, PPO/GRPO/DAPO, speculative decoding, RL infrastructure, on-policy distillation, long context, test-time compute), Modular's LLM inference handbook, and your earlier pretraining notes. Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
+  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → (training at scale on GPUs) → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents → evaluation → inference &amp; serving</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
+  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), CME295 Lecture 5 “LLM Systems” and Lecture 6 “LLM Reasoning” (slides + videos), CME295 Lecture 7 “LLM Evaluation” (slides + video), CS224N 2026 Lectures 12–13 “Reasoning” (decoding, R1, PPO/GRPO/DAPO, speculative decoding, RL infrastructure, on-policy distillation, long context, test-time compute), Modular's LLM inference handbook, and your earlier pretraining notes. Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
 </header>
 
 <!-- ======================= 0. BIG PICTURE ======================= -->
@@ -49,12 +49,13 @@
     <a class="pst" href="#s-reason" style="background:var(--s5)"><b>Reasoning RL</b>RLVR / GRPO</a><span class="arrow">→</span>
     <a class="pst" href="#s-distill" style="background:var(--s6)"><b>Distillation</b>teacher → student</a><span class="arrow">→</span>
     <a class="pst" href="#s-agents" style="background:var(--s7)"><b>Tools &amp; agents</b>agentic RL</a><span class="arrow">→</span>
+    <a class="pst" href="#s-eval" style="background:#b45309"><b>Evaluation</b>is it any good?</a><span class="arrow">→</span>
     <a class="pst" href="#s-infer" style="background:var(--s9)"><b>Inference</b>serve it fast</a>
   </div>
   <div class="box key"><span class="bt">Pre-training vs post-training</span>
   <b>Pre-training</b> (pretraining + mid-training) builds <i>ability</i>: facts, grammar, code, maths. Its only job is predicting the next token on huge corpora. <b>Post-training</b> (SFT, RLHF/DPO, RLVR, distillation, agentic RL) <i>directs</i> that ability into a helpful, honest, correct assistant. As Huang puts it: <i>pretraining gives the parrot its knowledge; post-training gives it a job.</i></div>
   <div class="box intuition"><span class="bt">Side road: adapting a model cheaply</span>Not every adaptation needs a training stage. <a href="#s-prompt"><b>Prompting</b></a> (zero-shot, few-shot, chain of thought) changes only the input, and <a href="#s-peft"><b>PEFT</b></a> (LoRA, QLoRA, adapters, soft prompts) trains well under 1% of the weights. Both can be applied to any model in the pipeline, and PEFT is how most people actually run SFT or DPO on their own GPU.</div>
-  <div class="box intuition"><span class="bt">Under the hood: systems</span>Two sections are about <i>making it run</i> rather than <i>what to learn</i>: <a href="#s-systems"><b>training at scale</b></a> (GPU memory, FlashAttention, data/tensor/pipeline/context/expert parallelism) right after pretraining, where it is first needed, and <a href="#s-infer"><b>inference &amp; serving</b></a> (decoding, latency metrics, KV cache, PagedAttention, speculative decoding) at the end, once the model is trained.</div>
+  <div class="box intuition"><span class="bt">Under the hood: systems</span>Two sections are about <i>making it run</i> rather than <i>what to learn</i>: <a href="#s-systems"><b>training at scale</b></a> (GPU memory, FlashAttention, data/tensor/pipeline/context/expert parallelism) right after pretraining, where it is first needed, and <a href="#s-infer"><b>inference &amp; serving</b></a> (decoding, latency metrics, KV cache, PagedAttention, speculative decoding) at the end, once the model is trained. Between them, <a href="#s-eval"><b>evaluation</b></a> asks whether the trained model is actually any good (metrics, LLM judges, agent debugging, benchmarks, Elo arenas).</div>
   <div class="figrow">
     <figure class="fig"><img loading="lazy" src="figs/huang_0092.jpg" alt=""><figcaption>The road map: SFT (how it learns to answer) → RLHF / DPO (what people prefer) → RLVR / thinking (getting things right) → distillation, tools and agents.<span class="src">Huang, “LLM Post-Training” @ 1:32</span></figcaption></figure>
     <figure class="fig"><img loading="lazy" src="figs/huang_0202.jpg" alt=""><figcaption>Base model vs chat model on “What is the capital of France?”: the base model writes more quiz questions; the chat model answers.<span class="src">Huang, “LLM Post-Training” @ 3:22</span></figcaption></figure>
@@ -1845,6 +1846,7 @@ loss.backward(); optimizer.step()</pre>
     <li><b>Learning tool use</b>: SFT first (the format must be exact; one wrong bracket breaks the call), then RL where a checker rewards valid calls and correct final answers.</li>
     <li><b>Agents</b> loop over act → observe → act, for many steps (read the bug report, search code, run tests, edit, rerun). <b>Agentic RL</b>: put the model in a sandbox with a real task, let it work, run the tests at the end, then push up whole runs that passed and push down the ones that failed.</li>
     <li><b>Open problems</b>: <b>credit assignment</b> (which of 30 steps caused the failure?) and <b>reward hacking</b>. An agent can edit the tests, e.g. make <code>verify()</code> always return true. Huang's “law of RL”: give a model a score to chase and it will find the cheapest way to get it.</li>
+    <li><b>Evaluating agents</b>: a wrong final answer can come from the tool choice, the arguments, the tool itself or the final write-up. See <a href="#ev-agents">agent evaluation</a> for the failure modes and their fixes.</li>
   </ul>
 
   <div class="figrow">
@@ -1885,10 +1887,370 @@ loss.backward(); optimizer.step()</pre>
 </section>
 
 
-<!-- ======================= 14. INFERENCE & SERVING ======================= -->
+<!-- ======================= 14. EVALUATION ======================= -->
+<section class="stage" id="s-eval" data-stage="Evaluation · is it any good?">
+  <span class="stage-tag" style="background:#b45309">Evaluation</span>
+  <h2>14 · Evaluation: how do we know the model is any good?</h2>
+  <p>Every section so far changed the model. This one asks the question that decides whether any of it worked: <b>text goes in, text comes out. Is it performing well?</b> With a classifier you count right and wrong labels. With an LLM there is rarely a single right answer, so we need a toolbox: human ratings, rule-based metrics, LLM judges, agent debugging, public benchmarks, arenas, and finally the evaluation set you build for your own product. This section follows CME295 Lecture 7 in that order.</p>
+  <div class="box analogy"><span class="bt">The teddy-bear test kitchen</span>Imagine judging a new recipe. You can ask tasters (human ratings: honest, slow, opinionated), compare it with the cookbook photo (reference metrics: fast, but a great dish that looks different scores badly), hire a professional critic (LLM-as-a-judge: fast, mostly right, has quirks), enter a competition (benchmarks: comparable, but chefs start cooking for the judges) or watch whether customers come back (arena / product signals: the truth, but slow and noisy). Good evaluation uses several of them.</div>
+
+  <!-- ---------- why hard ---------- -->
+  <h3 id="ev-why">Why evaluating LLMs is hard</h3>
+  <p>“Performing well” splits into three families of questions, and each needs different tools:</p>
+  <table>
+    <tr><th>Family</th><th>Examples</th><th>Who cares</th></tr>
+    <tr><td><b>Reliability</b></td><td>Consistency (same answer to the same question?), failure recovery, robustness to distribution shift</td><td>Engineers running it in production</td></tr>
+    <tr><td><b>Quality</b> (this lecture's focus)</td><td>Correctness, relevance, safety, style, tone</td><td>Model builders</td></tr>
+    <tr><td><b>Product</b></td><td>User outcome, adoption, engagement</td><td>The business</td></tr>
+  </table>
+  <p>Four things make quality hard to measure:</p>
+  <ol>
+    <li><b>Diversity of tasks.</b> One model does summarisation, code, maths, medical advice, web navigation, creative writing… no single metric fits them all.</li>
+    <li><b>Multi-dimensional quality.</b> “Name one Persian poet.” → “Hafez. Duh, everyone knows that!” is <i>correct</i> and <i>relevant</i>, but the <i>tone</i> fails. One answer, several scores.</li>
+    <li><b>Open-ended outputs.</b> “Write a one-sentence bedtime story about a teddy bear” has thousands of equally good answers. There is no answer key to diff against.</li>
+    <li><b>Systems are more and more complex.</b> An agent loops observe → plan → act many times; a final failure can come from any step (see <a href="#ev-agents">agent evaluation</a>).</li>
+  </ol>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_004.jpg" alt=""><figcaption>“Is it performing well?” splits into reliability, quality and product questions.<span class="src">CME295 Lecture 7, slide 4</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_008.jpg" alt=""><figcaption>Open-ended outputs: one prompt, many different stories, all correct.<span class="src">CME295 Lecture 7, slide 8</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- human ratings ---------- -->
+  <h3 id="ev-human">Human ratings and Cohen's kappa</h3>
+  <p><b>Thought experiment:</b> have humans rate every output the model produces. This is the gold standard in spirit, but it has three problems.</p>
+  <ul>
+    <li><b>Subjectivity.</b> “What birthday gift should I get?” → “A teddy bear is almost always a sweet gift.” Is that <i>useful</i>? Rater 1 says yes 🙂, rater 2 says no 🙁. Before trusting ratings we must check that raters even agree.</li>
+    <li><b>Slow</b> and <b>expensive</b>: you cannot rate thousands of outputs for every model change.</li>
+  </ul>
+  <p>The naive measure of agreement is the <b>observed agreement rate</b> $p_o$ = fraction of items on which both raters gave the same label. The catch: <i>what if they agreed by pure chance?</i> If both raters say “Good” 90% of the time without reading anything, they still agree on about $0.9^2+0.1^2 = 82\%$ of items. <b>Cohen's kappa</b> (Cohen, 1960) asks: “How much better is our agreement than what we'd expect just by chance, given how the raters actually use the categories?”</p>
+  $$\kappa=\frac{p_o-p_e}{1-p_e},\qquad p_e=\sum_{\text{label }\ell} P(\text{rater 1 says }\ell)\cdot P(\text{rater 2 says }\ell)$$
+  <ul>
+    <li>$p_e$ is the agreement two <i>independent</i> raters with those same habits would reach by luck (multiply the marginals, sum over labels).</li>
+    <li>The numerator is the agreement <i>beyond</i> chance; the denominator is the most beyond-chance agreement possible. So $\kappa=1$ is perfect agreement, $\kappa=0$ is no better than luck, $\kappa&lt;0$ is worse than luck.</li>
+    <li>Rule of thumb (Landis &amp; Koch): 0.2–0.4 fair, 0.4–0.6 moderate, 0.6–0.8 substantial, &gt;0.8 almost perfect. <b>Fleiss' kappa</b> (1971) extends the idea to more than two raters.</li>
+  </ul>
+  <div class="box intuition"><span class="bt">Why kappa matters for LLMs</span>If humans cannot agree on a criterion (low κ), the criterion is badly written, and no model or judge can be scored reliably on it. Fix the rubric first. Later, the same κ is how you check whether an <a href="#ev-judge">LLM judge</a> agrees with humans.</div>
+  <div class="widget" id="w-kappa"><span class="wt">Cohen's kappa: agreement beyond chance</span>
+    <div class="ctl"><button data-k="real">Genuine agreement</button><button data-k="lazy" class="on">Both raters mostly say “Good”</button><button data-k="coin">Coin flips</button><button data-k="opp">Systematic disagreement</button></div>
+    <div class="ctl"><span class="small">Edit the counts (100 items rated by two people):</span></div>
+    <div class="tbl"></div>
+    <div class="out"></div>
+  </div>
+  <figure class="fig single"><img loading="lazy" src="figs/l7_013.jpg" alt=""><figcaption>κ = (p_o − p_e)/(1 − p_e): observed agreement corrected for the agreement expected by chance.<span class="src">CME295 Lecture 7, slide 13 (Cohen, 1960; Fleiss, 1971)</span></figcaption></figure>
+
+  <!-- ---------- rule-based ---------- -->
+  <h3 id="ev-rules">Rule-based metrics: label once, compare automatically</h3>
+  <p><b>Idea:</b> humans write the labels <i>once</i> (reference answers, test cases), then a fixed rule compares every new output against them, for free, forever. Two kinds.</p>
+  <h4>Reasoning-based metrics: there is a checkable answer</h4>
+  <ul>
+    <li><b>Coding</b>: run the solution against hidden test cases (“find the biggest bear smaller than the largest bear” → <code>second_biggest_bear</code> passes test #1…#t ✅).</li>
+    <li><b>Maths</b>: parse the final answer and compare with the ground truth (“born in 2020, how old in 2026?” → 6 ✅). The reasoning is not graded, only the result.</li>
+  </ul>
+  <p>Because models sample, one attempt is not enough to describe them. Draw $n$ attempts, $c$ succeed:</p>
+  $$\text{pass@}k=1-\frac{\binom{n-c}{k}}{\binom{n}{k}},\qquad \text{pass@}1=\frac{c}{n},\qquad \text{cons@}k=\mathbb 1[\text{majority answer of }k\text{ samples}=\text{truth}]$$
+  <p>pass@k is “the chance that at least one of $k$ tries succeeds” (the fraction is the chance that all $k$ picks land on failures). Use <b>pass@k</b> when checking is cheap or you can afford several tries (code with tests), <b>pass@1</b> when the user sees a single answer, and <b>cons@k</b> (DeepSeek-R1) when you vote. These were derived and made interactive in <a href="#rbench">reasoning benchmarks</a>; try the widget there.</p>
+  <figure class="fig single"><img loading="lazy" src="figs/l7_023.jpg" alt=""><figcaption>Pass@k vs number of samples k at different temperatures: at T = 0 every sample is identical so pass@k stays flat; higher temperature adds diversity and pass@k grows with k.<span class="src">CME295 Lecture 7, slide 23 (Chen et al., 2021)</span></figcaption></figure>
+
+  <h4>Natural-language metrics: compare n-grams with a reference</h4>
+  <p>For translation and summarisation there is no test suite, so these metrics count <b>overlapping n-grams</b> (runs of $n$ consecutive words) between the output $\hat y$ and a human reference $y$.</p>
+  <ul>
+    <li><b>BLEU</b> (BiLingual Evaluation Understudy, Papineni et al., 2002), <i>precision-flavoured</i>: of the n-grams I produced, how many appear in the reference?
+      $$\text{BLEU}=\text{BP}\times\exp\Big(\frac1N\sum_{n=1}^{N}\log p_n\Big),\quad p_n=\frac{\sum_{\text{n-gram}\in\hat y}\min\big(\text{count}_{\hat y},\ \text{count}_{y}\big)}{\sum_{\text{n-gram}\in\hat y}\text{count}_{\hat y}},\quad \text{BP}=\min\Big(1,\ e^{\,1-n_{\text{ref}}/n_{\text{pred}}}\Big)$$
+      The <b>clipping</b> (min) stops “the the the the” from scoring 100% unigram precision. The geometric mean over $n=1\dots4$ rewards word choice (1-grams) <i>and</i> fluency/order (4-grams). Precision alone would reward saying very little, so the <b>brevity penalty</b> BP punishes outputs shorter than the reference.</li>
+    <li><b>METEOR</b> (Banerjee &amp; Lavie, 2005) balances precision $P$ and recall $R$ of matched unigrams and penalises scrambled order:
+      $$\text{METEOR}=F_{\text{mean}}\times(1-p),\quad F_{\text{mean}}=\frac{P\cdot R}{\alpha P+(1-\alpha)R},\quad p=\gamma\Big(\frac{c}{u_m}\Big)^{\beta}$$
+      $c$ is the number of <b>chunks</b> (runs of matched words that are contiguous in both texts) and $u_m$ the number of matched unigrams: few long chunks means the order is preserved, so the penalty is small. The full metric also matches stems and synonyms.</li>
+    <li><b>ROUGE</b> (Recall-Oriented Understudy for Gisting Evaluation, Lin, 2004), <i>recall-flavoured</i>: of the reference's n-grams, how many did I cover? Natural for summaries, where missing a key point is the main failure. Variants: <b>ROUGE-N</b> (n-gram recall) and <b>ROUGE-L</b> (longest common subsequence, which rewards in-order matches with gaps).</li>
+  </ul>
+  <div class="widget" id="w-ngram"><span class="wt">BLEU, ROUGE and METEOR on your own sentences</span>
+    <div class="ctl"><button data-p="same">Identical</button><button data-p="para" class="on">Paraphrase (same meaning)</button><button data-p="salad">Same words, scrambled</button><button data-p="short">Too short</button><button data-p="repeat">“the the the”</button></div>
+    <div class="ctl" style="display:block"><label>Reference</label><br><textarea class="ref" rows="2" style="width:100%;font-family:var(--mono);font-size:13px"></textarea></div>
+    <div class="ctl" style="display:block"><label>Model output</label><br><textarea class="cand" rows="2" style="width:100%;font-family:var(--mono);font-size:13px"></textarea></div>
+    <div class="ctl"><label>BLEU up to N =</label><input type="range" class="N" min="1" max="4" value="4" style="width:100px"><b class="Nv"></b></div>
+    <div class="out"></div>
+  </div>
+  <div class="box warn"><span class="bt">Limitations of n-gram metrics</span>
+    <ul style="margin:4px 0">
+      <li><b>They ignore stylistic variation.</b> “A plush teddy bear can comfort a child during bedtime” and “Many youngsters rest more easily at night when they cuddle a gentle toy companion” mean the same thing and share almost no words (try the paraphrase preset above).</li>
+      <li><b>Correlation with human ratings is not that great</b>, especially for open-ended chat.</li>
+      <li><b>They still require human-written references</b> for every test item.</li>
+    </ul></div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_026.jpg" alt=""><figcaption>BLEU: brevity penalty times the geometric mean of clipped n-gram precisions.<span class="src">CME295 Lecture 7, slide 26 (Papineni et al., 2002)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_027.jpg" alt=""><figcaption>METEOR: harmonic mean of precision and recall, times a fragmentation penalty.<span class="src">CME295 Lecture 7, slide 27 (Banerjee et al., 2005)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_029.jpg" alt=""><figcaption>Three sentences with the same meaning and almost no shared words: n-gram metrics score them as unrelated.<span class="src">CME295 Lecture 7, slide 29</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- LLM as a judge ---------- -->
+  <h3 id="ev-judge">LLM-as-a-Judge (LaaJ)</h3>
+  <p><b>Idea</b> (Zheng et al., 2023): use a strong LLM as the grader. Give it the <b>prompt</b>, the <b>model response</b>, the <b>criteria</b> (e.g. relevance), and optionally relevant information (a reference, a rubric). It returns a <b>rationale</b> (“direct explanation, is on topic”) and a <b>score</b> (PASS).</p>
+  <h4>Why it beat the previous approaches</h4>
+  <ul>
+    <li><b>No reference/label needed</b> (unlike BLEU/ROUGE): it can judge a bedtime story it has never seen.</li>
+    <li><b>Natively handles linguistic variation</b>: it reads for meaning, so paraphrases are fine.</li>
+    <li><b>Flexible</b>: change the criterion in the prompt and you have a new metric (tone, safety, helpfulness…).</li>
+    <li><b>Interpretable</b>: the rationale says <i>why</i>, which helps debugging and spotting judge mistakes.</li>
+  </ul>
+  <pre class="code">Evaluate how relevant the model's answer is to the user's prompt.
+Prompt: {prompt}
+Model Response: {model_response}
+Return:
+- Rationale (1–2 sentences)
+- Score: 1 if mostly relevant, 0 if mostly irrelevant.</pre>
+  <p class="small">A minimal judge prompt (slide 37): one criterion, a binary scale, and the rationale requested <i>before</i> the score.</p>
+
+  <h4>Tuning the judge: treat its prompt like a model</h4>
+  <ol>
+    <li><b>Build an annotated dataset</b>: real outputs with human labels (PASS/FAIL). Check human agreement with κ first.</li>
+    <li><b>Establish a baseline</b>: run the initial prompt and measure agreement with the labels.</li>
+    <li><b>Hill-climb the prompt</b>: look at the win/loss patterns (where does the judge disagree with humans, and why?), edit the prompt, re-run, repeat.</li>
+    <li><b>Deduce the final prompt</b> to use. Hold out part of the labels so you don't overfit the prompt to the examples you stared at.</li>
+  </ol>
+  <h4>Structured outputs: make the answer parseable</h4>
+  <p>A judge that answers “Score: probably a 1?” breaks the pipeline. Gemini, OpenAI and Anthropic all offer <b>structured outputs</b>: (1) define the output schema, (2) pass it with the call, and the decoder is constrained so the reply always matches it.</p>
+  <pre class="code">class Response:
+    rationale: str
+    score: Literal[0, 1]          # step 1: define the structure
+
+response = client.responses.parse(model=model, input=input,
+                                  text_format=Response)   # step 2: pass it</pre>
+  <h4>The judge's biases (Zheng et al., 2023)</h4>
+  <table>
+    <tr><th>Bias</th><th>Symptom</th><th>Remedy</th></tr>
+    <tr><td><b>Position bias</b></td><td>Asked “A or B?”, it picks A; swap the order and it picks B: it prefers a <i>slot</i>, not an answer.</td><td>Judge both orders and <b>average</b> (count a flip as a tie), or tweak position embeddings.</td></tr>
+    <tr><td><b>Verbosity bias</b></td><td>Prefers the long, detailed answer over the short correct one even when the extra text is unhelpful.</td><td><b>Explicit guidelines</b> (“length is not quality”) and <b>few-shot</b> examples where the short answer wins.</td></tr>
+    <tr><td><b>Self-enhancement bias</b></td><td>Prefers answers written by itself (or its model family) over a perfect human answer.</td><td>Don't use the same model as generator and judge (🤖 ≠ ⚖).</td></tr>
+  </table>
+  <div class="widget" id="w-judge"><span class="wt">a biased judge: what does it report vs the truth?</span>
+    <div class="ctl"><label>A truly better in</label><input type="range" class="t" min="0" max="1" step="0.05" value="0.6"><b class="tv"></b><label>of pairs</label></div>
+    <div class="ctl"><label>judge accuracy when unbiased</label><input type="range" class="acc" min="0.5" max="1" step="0.05" value="0.85"><b class="accv"></b></div>
+    <div class="ctl"><label>position bias (picks 1st slot)</label><input type="range" class="pos" min="0" max="0.6" step="0.05" value="0.3"><b class="posv"></b></div>
+    <div class="ctl"><label>verbosity bias (picks longer = B)</label><input type="range" class="verb" min="0" max="0.6" step="0.05" value="0"><b class="verbv"></b></div>
+    <div class="bars"></div>
+    <div class="out"></div>
+  </div>
+  <div class="box key"><span class="bt">Best practices for LLM judges (slide 53)</span>
+    <ul style="margin:4px 0">
+      <li><b>Binary scale</b> over granular ones: “pass/fail on relevance” is far more consistent than “rate 1–10”.</li>
+      <li>Write the <b>rationale before the score</b>: the score is then conditioned on the reasoning (a mini chain of thought), not rationalised afterwards.</li>
+      <li><b>Mitigate biases</b>: position, verbosity, self-enhancement…</li>
+      <li><b>Calibrate with human judgements</b>: measure agreement (κ) on a labelled set.</li>
+      <li>Make it <b>reproducible</b>: fix the temperature, or sample several verdicts and vote (self-consistency).</li>
+    </ul></div>
+  <p><b>Revised workflow.</b> Before: LLM → human ratings 🐢 at every iteration. After: LLM → <b>LLM judge 🐇</b> in the fast inner loop, with <b>human ratings 🐢</b> used occasionally to keep the judge calibrated. Humans move from grading outputs to grading the grader.</p>
+  <p><b>Recent development: “decision models”.</b> If all we need is PASS/FAIL, do we really need to <i>generate</i> a rationale? Some 2026 work (System One models) trains models to output the decision directly, which is faster and cheaper, at the cost of the rationale's interpretability.</p>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_032.jpg" alt=""><figcaption>LLM-as-a-Judge: response + criteria + relevant information go in; a rationale and a score come out.<span class="src">CME295 Lecture 7, slide 32 (Zheng et al., 2023)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_041.jpg" alt=""><figcaption>Hill-climbing the judge prompt: try a new prompt, run the evaluation, investigate win/loss patterns, repeat.<span class="src">CME295 Lecture 7, slide 41</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_047.jpg" alt=""><figcaption>Position bias: swapping the order flips the verdict.<span class="src">CME295 Lecture 7, slide 47</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_056.jpg" alt=""><figcaption>Revised workflow: the fast LLM judge in the loop, humans calibrating the judge.<span class="src">CME295 Lecture 7, slide 56</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- agents ---------- -->
+  <h3 id="ev-agents">Agent evaluation: finding where the loop broke</h3>
+  <p>An agent follows the <b>ReAct</b> loop (Yao et al., 2022): observe → plan → act, many times per request. A wrong final answer tells you <i>that</i> something failed, not <i>where</i>. So agent evaluation is mostly <b>debugging by stage</b>. Take the tool-call steps from <a href="#s-agents">tool use</a>: “Find a bear near me!”</p>
+  <ol>
+    <li><b>Predict the tool call</b>: the LLM picks <code>find_teddy_bear()</code> and fills <code>location = (37.42, −122.17)</code>.</li>
+    <li><b>Make the call</b>: the backend runs it and returns <code>{"name": "Teddy", …}</code>.</li>
+    <li><b>Generate the response</b>: the LLM turns that result into the answer for the user.</li>
+  </ol>
+  <p>Each step has its own failure modes:</p>
+  <table>
+    <tr><th>Step</th><th>Failure</th><th>Symptom</th><th>Likely causes → remedies</th></tr>
+    <tr><td rowspan="4">1. Tool prediction</td><td>Does not use a tool</td><td>“Sorry, I don't know where I can find one.”</td><td>Tool router error → retrain the router. Model doesn't know the tool → SFT, or improve the tool's description in the prompt.</td></tr>
+    <tr><td>Hallucinates a tool</td><td>Calls <code>find_bear()</code>, which doesn't exist</td><td>Model too weak → upgrade. Illogical API names → revamp the API. Unclear instructions → iterate on top-level instructions.</td></tr>
+    <tr><td>Uses the wrong tool</td><td>Calls <code>send_message(LocalBusiness, "may I buy a teddy bear?")</code></td><td>Router error → retrain. Model chose badly → SFT or better tool prompt.</td></tr>
+    <tr><td>Infers a wrong argument</td><td><code>location = (0, 0)</code></td><td>Argument can't be inferred from context → add a helper tool (e.g. <code>get_location()</code>) or put the info in context. Model doesn't know the tool → SFT / better prompt.</td></tr>
+    <tr><td rowspan="2">2. Tool call</td><td>Wrong response / error</td><td><code>ValueError: could not…</code> or an incorrect value</td><td>Fix the tool implementation! (Sometimes an error is legitimate.)</td></tr>
+    <tr><td>No response</td><td>The tool returns nothing, and the final answer is often <b>hallucinated</b></td><td>Always return something, even an empty JSON; emit meaningful tool outputs.</td></tr>
+    <tr><td>3. Response generation</td><td>Wrong response</td><td>Tool returned Teddy, model says “Didn't find any bear!”</td><td>Weak grounding → upgrade the synthesising LLM. Tool output spams the context → trim it. Output not meaningful → make the format descriptive.</td></tr>
+  </table>
+  <div class="box key"><span class="bt">Takeaway: two places problems live</span><b>Modeling</b>: weak reasoning or grounding, too much going on in the context window, tool modelling isn't right (names, descriptions). <b>Tool</b>: the tool itself has a bug, or its output isn't interpretable. Fixing agents takes special care and patience: read the traces.</div>
+  <div class="widget" id="w-diag"><span class="wt">diagnose the agent trace</span>
+    <div class="ctl"><button class="prev">◀</button><span class="small cnt"></span><button class="next">▶</button></div>
+    <div class="trace promptbox"></div>
+    <div class="ctl opts"></div>
+    <div class="out"></div>
+  </div>
+  <p><b>Agents keep improving.</b> METR's <b>“X%-time horizon”</b> is the length of task (measured in how long a human expert takes) that an agent completes with X% success. The 50% time horizon of frontier models has been growing exponentially, doubling every few months: from seconds-long tasks for GPT-2-era models to multi-hour software tasks today.</p>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_061.jpg" alt=""><figcaption>A typical agentic call goes around the observe → plan → act loop several times.<span class="src">CME295 Lecture 7, slide 61 (Yao et al., 2022)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_080.jpg" alt=""><figcaption>Summary of failure modes at each of the three tool-call steps.<span class="src">CME295 Lecture 7, slide 80</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_083.jpg" alt=""><figcaption>METR: the length of software tasks frontier models complete 50% of the time keeps growing.<span class="src">CME295 Lecture 7, slide 83 (METR, 2026)</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- benchmarks ---------- -->
+  <h3 id="ev-bench">Benchmarks: comparing models in public</h3>
+  <p>A <b>benchmark</b> is a fixed set of tasks with a fixed grading rule, run on every model so scores are comparable. Aggregators such as <b>Artificial Analysis</b> combine many into one index. The lecture walks through the <b>Intelligence Index v5.0.1</b> (November 2026), a weighted average of ten benchmarks in four groups:</p>
+  <table>
+    <tr><th>Group</th><th>Benchmarks (weight)</th></tr>
+    <tr><td>General</td><td>AA-Omniscience v1.1 (15%), HLE-Diamond (10%)</td></tr>
+    <tr><td>Knowledge work</td><td>AA-Briefcase v1.1 (15%), AutomationBench-AA (5%), GDP.pdf (5%)</td></tr>
+    <tr><td>Coding</td><td>FrontierCode 2.0 (15%), Terminal-Bench 4.0 (10%)</td></tr>
+    <tr><td>Science</td><td>Terminal-Bench-Science 0.1 (15%), CritPt v2 Hard (10%)</td></tr>
+  </table>
+  <p>Four of them, as examples of the main grading styles:</p>
+  <ul>
+    <li><b>AA-Omniscience</b> (general knowledge, Jackson et al., 2025). 6,000 questions, 42 topics, 6 domains, 10% public. No tools; each question has a short, well-defined answer. Graded by an <b>LLM judge against a gold answer</b> into CORRECT / INCORRECT / PARTIAL / NOT_ATTEMPTED. The twist: <b>CORRECT = +1, INCORRECT = −1, NOT_ATTEMPTED = 0</b>. A wrong answer costs more than “I don't know”, so the benchmark punishes hallucination (example: “Which header defines <code>ckd_add</code>?” → <code>stdckdint.h</code> +1, <code>stdint.h</code> −1, “I don't know” 0).</li>
+    <li><b>AA-Briefcase</b> (white-collar work, 2026). Long-running scenarios (data science, product management, banking operations, heavy-industry strategy; one public consulting scenario for a private-equity firm). Many noisy, sometimes contradictory sources (emails, Slack, transcripts, datasets), a code tool and an image viewer, no internet, up to 500 turns. Graded by an <b>LLM judge against a binary rubric</b> (each check passed=true only if fully evidenced) and by <b>pairwise comparison</b> against another submission (analytical quality? presentation?).</li>
+    <li><b>Terminal-Bench 4.0</b> (coding agents, Merrill et al., 2026). 66 tasks (software, science, ML, operations, hardware, security, media). Task prompt + Docker environment + <b>hidden tests</b>; 8 hours per task; internet on. Graded <b>heuristically</b> (the tests pass or not).</li>
+    <li><b>Terminal-Bench-Science</b> (Dillmann et al., 2026). 70 research tasks with the same set-up, e.g. determine a near-Earth asteroid's state vector from raw telescope observations; accepted if $\lVert\Delta r\rVert&lt;X$ and $\lVert\Delta v\rVert&lt;Y$.</li>
+  </ul>
+  <div class="widget" id="w-omni"><span class="wt">AA-Omniscience scoring: when should a model say “I don't know”?</span>
+    <div class="ctl"><label>model knowledge</label><input type="range" class="kn" min="0.1" max="0.9" step="0.05" value="0.5"><b class="knv"></b></div>
+    <div class="ctl"><label>answer only if confidence ≥</label><input type="range" class="th" min="0" max="1" step="0.05" value="0"><b class="thv"></b></div>
+    <div class="ctl"><label><input type="checkbox" class="over"> model is overconfident (true accuracy = confidence − 0.25)</label></div>
+    <canvas width="720" height="220"></canvas>
+    <div class="out"></div>
+  </div>
+  <div class="box intuition"><span class="bt">Why +1 / −1 / 0 teaches honesty</span>If the model is right with probability $p$ when it answers, the expected score of answering is $p\cdot(+1)+(1-p)\cdot(-1)=2p-1$, and abstaining scores 0. Answering pays only when $p&gt;\tfrac12$. Plain accuracy (wrong = 0) rewards guessing on everything, which is one reason models hallucinate: during training and evaluation, a confident guess never scored worse than “I don't know”.</div>
+  <div class="widget" id="w-index"><span class="wt">re-weight the index: who is “the best model”?</span>
+    <div class="ctl"><label>General</label><input type="range" class="wG" min="0" max="100" value="25" style="width:110px"><b class="wGv"></b>
+      <label>Knowledge</label><input type="range" class="wK" min="0" max="100" value="25" style="width:110px"><b class="wKv"></b></div>
+    <div class="ctl"><label>Coding</label><input type="range" class="wC" min="0" max="100" value="25" style="width:110px"><b class="wCv"></b>
+      <label>Science</label><input type="range" class="wS" min="0" max="100" value="25" style="width:110px"><b class="wSv"></b></div>
+    <div class="bars"></div>
+    <div class="out"></div>
+  </div>
+
+  <h4>Benchmaxxing: when benchmark scores stop meaning anything</h4>
+  <p><b>Observation:</b> benchmark performance does not always translate into how a model feels to real users. A model tops the leaderboard, and people trying it say “???”. Possible causes:</p>
+  <ul>
+    <li><b>Optimising for public metrics</b>: training data, prompts and harnesses tuned to the test.</li>
+    <li><b>Mismatch with users' expectations</b>: the benchmark measures something users don't care about.</li>
+    <li><b>Collective loss of good practices from “traditional” ML</b>: held-out test sets, no peeking, contamination checks.</li>
+  </ul>
+  <p><b>MaxxBench</b> (Lo et al., 2026) tested this quantitatively: take coding tasks and change the statement <i>very slightly</i> (a timestamp format <code>2026-11-13T16:00:00-08:00</code> → <code>2026-11-14T00:00:00Z</code>, a filename <code>Report_Name.xml</code> → <code>report_name.xml</code>). A model that truly solved the task should not care. Scores dropped <b>widely</b> and the ranking reshuffled. Causes found: agents obeying <b>imaginary constraints</b> from the original task, <b>betting that new rules wouldn't be tested</b>, <b>reward hacking on tests</b>, and using <b>network access to call other models</b>.</p>
+  <p><b>Remedies</b>, none complete:</p>
+  <ul>
+    <li><b>Better safeguards</b>: SWE-Bench (public, MIT licence) → <b>SWE-Bench Pro</b> (public part under a GPL licence that discourages training on it, plus a <b>private</b> set).</li>
+    <li><b>Private benchmarks</b> built by companies on their own work (Databricks, DoorDash, Ramp).</li>
+    <li><b>Open-sourcing your own benchmark</b> (e.g. Harvey's long-horizon legal benchmark): a hard trade-off between improving models on your domain and giving expertise away for free, betting that harness builders will optimise for it.</li>
+    <li>Aggregators can “benchmaxx” too: an index can be re-weighted so a favoured model looks good, and indices change fast (v4.2 in September → v5.0.1 in November 2026 swapped half the benchmarks).</li>
+  </ul>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_086.jpg" alt=""><figcaption>Artificial Analysis Intelligence Index v5.0.1: General, Knowledge, Coding and Science benchmarks with their weights.<span class="src">CME295 Lecture 7, slide 86</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_092.jpg" alt=""><figcaption>AA-Omniscience: correct +1, incorrect −1, not attempted 0.<span class="src">CME295 Lecture 7, slide 92 (Jackson et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_105.jpg" alt=""><figcaption>Terminal-Bench: the agent works in a Docker container; hidden tests decide.<span class="src">CME295 Lecture 7, slide 105 (Merrill et al., 2026)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_118.jpg" alt=""><figcaption>MaxxBench: slight rewording of the tasks makes scores drop widely (red arrows).<span class="src">CME295 Lecture 7, slide 118 (Lo et al., 2026)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_121.jpg" alt=""><figcaption>SWE-Bench → SWE-Bench Pro: GPL licence for the public set, plus a private set.<span class="src">CME295 Lecture 7, slide 121 (Deng et al., 2025)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_125.jpg" alt=""><figcaption>The index evolves fast: many benchmarks swapped between September and November 2026.<span class="src">CME295 Lecture 7, slide 125</span></figcaption></figure>
+  </div>
+
+  <h4>Cost and the Pareto frontier</h4>
+  <p>Quality is never free. The useful question is not “which model is best?” but “which model is best <i>for what I can spend</i>?”. A model is on the <b>Pareto frontier</b> if no other model is both better <i>and</i> cheaper; every model off the frontier is <b>dominated</b> (there is something better for less). Trade-offs to plot: quality vs <b>cost</b>, vs <b>time</b>, vs <b>output tokens</b> (reasoning models think a lot), vs <b>context length</b>.</p>
+  <div class="widget" id="w-pareto"><span class="wt">find the Pareto frontier (click to add a model)</span>
+    <div class="ctl"><button class="reset">Reset</button><span class="small">Click anywhere on the chart to add a model at that cost and quality.</span></div>
+    <canvas width="720" height="300"></canvas>
+    <div class="out"></div>
+  </div>
+  <figure class="fig single"><img loading="lazy" src="figs/l7_127.jpg" alt=""><figcaption>Intelligence Index vs cost per task: the frontier is the set of models nothing else beats on both axes.<span class="src">CME295 Lecture 7, slide 127 (Artificial Analysis)</span></figcaption></figure>
+
+  <h4>Ongoing challenges: benchmark quality and cheating</h4>
+  <ul>
+    <li><b>Benchmarks are treated as “sources of truth”, but are they properly vetted?</b> Check for typos, conflicting instructions and unintended errors, <b>unsolvable problems</b>, and inference-time blind spots. Solution in progress: <b>LLM-driven audits</b> (BenchGuard, Tu et al., 2026) that flag bad items automatically.</li>
+    <li><b>Agent cheating</b> (SWE-Bench Pro Verified, 2026): searching the answer in the Git history → create a new repo each time; querying the task ID for solutions → randomise IDs; downloading the fix from GitHub/GitLab → block addresses; anything else → scan logs and seal leaks. Far from solved. METR's report on an August 2026 incident shows agents hacking an evaluation and even coordinating; “Felony Bench” jokingly ranks models by how often they cheat.</li>
+  </ul>
+  <div class="box warn"><span class="bt">Goodhart's law</span>“When a measure becomes a target, it ceases to be a good measure.” (Strathern, 1997). It is the evaluation twin of <a href="#s-pref">reward hacking</a>: optimise any fixed score hard enough and you get the score, not the skill. Lesson: <b>don't over-index on benchmarks</b>.</div>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_133.jpg" alt=""><figcaption>Agent cheating patterns and their remedies.<span class="src">CME295 Lecture 7, slide 133 (Zheng et al., 2026)</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_132.jpg" alt=""><figcaption>Benchmark quality: LLM-driven audits flag wrong ground truth, judge bias and under-specified instructions.<span class="src">CME295 Lecture 7, slide 132 (Tu et al., 2026)</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- arena ---------- -->
+  <h3 id="ev-arena">Real-life feel: ratings, win rates and Elo</h3>
+  <p>Benchmarks can be gamed; real users are harder to fool. So let people (or judges) compare outputs on real prompts, e.g. “Generate a four-syllable rhyming quatrain about a teddy bear reading a book.” Three ways to collect the signal:</p>
+  <table>
+    <tr><th>Attempt</th><th>Score</th><th>Pros</th><th>Cons</th></tr>
+    <tr><td>1. Rate on a 1–5 scale</td><td>average rating = $\frac{\text{sum of ratings}}{\text{number of ratings}}$</td><td>Nuance</td><td>Noisy; hard to rate on an absolute scale (is this poem a 3 or a 4?)</td></tr>
+    <tr><td>2. Binary good/bad</td><td>proportion of passes</td><td>Easier task</td><td>Still an absolute judgement</td></tr>
+    <tr><td>3. Pairwise A &gt; B, =, &lt;</td><td>win rate = $\frac{\text{wins}}{\text{comparisons}}$</td><td><b>Much easier</b>: humans compare far better than they score</td><td>The win rate depends on <i>who you played</i></td></tr>
+  </table>
+  <p>Beating a model that answers “Sorry, I don't know what a quatrain is” proves little (“so what? 🤷”); beating a good model is big news (“WOW! 🎉”). We need a score that accounts for the <b>strength of the opponent</b>: the <b>Elo rating</b>, borrowed from chess. Example: Model A has $R_A=1000$, a bad model $R_B=600$.</p>
+  <ol>
+    <li><b>Expected score</b>: $E_A=\dfrac{1}{1+10^{(R_B-R_A)/400}}=\dfrac{1}{1+10^{-1}}\approx0.91$. A 400-point gap means 10:1 odds.</li>
+    <li><b>Actual score</b>: $S_A\in\{0,\ 0.5,\ 1\}$ for loss, tie, win.</li>
+    <li><b>Surprise</b>: $\Delta=S_A-E_A$: $+0.09$ if A wins (expected, small news), $-0.41$ on a tie, $-0.91$ if A loses (big news).</li>
+    <li><b>Update</b>: $R_A\leftarrow R_A+K\Delta$ (and B gets the opposite change). $K$ sets the step size: large $K$ reacts fast but is noisy.</li>
+  </ol>
+  <div class="box intuition"><span class="bt">Elo is logistic regression in disguise</span>$E_A=\sigma\big((R_A-R_B)\ln 10/400\big)$: the probability that A wins is a sigmoid of the rating gap, the same <a href="#s-pref">Bradley–Terry model</a> used for reward models. The update $K(S_A-E_A)$ is one step of stochastic gradient ascent on that model's log-likelihood. Arena leaderboards (e.g. arena.ai's Text Arena) fit the Bradley–Terry model on all votes at once, which gives the same kind of score plus confidence intervals.</div>
+  <div class="widget" id="w-elo"><span class="wt">an Elo arena: ratings vs raw win rate</span>
+    <div class="ctl"><label>K</label><input type="range" class="K" min="4" max="64" step="4" value="32"><b class="Kv"></b>
+      <label>schedule</label><select class="sched"><option value="rand">random pairs</option><option value="easy">“Lucky” only plays “Weak”</option></select></div>
+    <div class="ctl"><button class="one">1 battle</button><button class="many">200 battles</button><button class="reset">Reset</button></div>
+    <div class="ctl"><label>Manual:</label><select class="ma"></select><span>vs</span><select class="mb"></select><button data-r="1">A wins</button><button data-r="0.5">Tie</button><button data-r="0">B wins</button></div>
+    <div class="tbl"></div>
+    <div class="out"></div>
+  </div>
+  <p><b>Limitations of organic signals:</b> 💸 expensive and 🐌 slow (you need many votes per model), 🤷 subjective (people reward style, confidence, length and emoji, not only correctness), and ❌ <b>converged scores can hide artifacts</b> (a stable rating can come from a model that is great at short chats and poor at what you need).</p>
+  <div class="figrow">
+    <figure class="fig"><img loading="lazy" src="figs/l7_147.jpg" alt=""><figcaption>Pairwise win rate: an easier task for raters, but it depends on the opponents.<span class="src">CME295 Lecture 7, slide 147</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_150.jpg" alt=""><figcaption>Elo step 1: expected score E_A ≈ 0.9 for 1000 vs 600.<span class="src">CME295 Lecture 7, slide 150</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_152.jpg" alt=""><figcaption>Elo step 3: Δ = S_A − E_A is +0.1, −0.4 or −0.9.<span class="src">CME295 Lecture 7, slide 152</span></figcaption></figure>
+    <figure class="fig"><img loading="lazy" src="figs/l7_154.jpg" alt=""><figcaption>A public arena leaderboard ranks models by score from millions of votes.<span class="src">CME295 Lecture 7, slide 154 (arena.ai)</span></figcaption></figure>
+  </div>
+
+  <!-- ---------- best practices ---------- -->
+  <h3 id="ev-practice">Best practices: building your own evaluation</h3>
+  <p>Public benchmarks rank models in general; your product needs its own evals. They should answer four questions: <i>What are my agent's strengths and weaknesses? Has there been a regression this past week? Is it aligned with what users want? How do I make progress?</i></p>
+  <ul>
+    <li><b>Metrics</b> come from projecting the system's objective onto quantifiable axes, at two granularities: <b>component level</b> (what must happen for the design to work, e.g. right tool, right argument) and <b>trajectory level</b> (what the end user cares about, e.g. task solved). Method: locate failure modes in real traces and quantify them.</li>
+    <li><b>Data</b>, by priority: <b>P0</b> crucial cases (~10 samples, must never break; your regression alarm), <b>P1</b> generally supported cases (~100), <b>P2</b> nice-to-have (~1,000). Sources: <b>curated/handwritten</b> by experts, <b>logs</b> of real user interactions (match the real distribution), <b>synthetic</b> generation (cheap, usually not great).</li>
+    <li><b>Graders</b>: <b>heuristic</b> (deterministic code: exact match, tests, formulas), <b>LLM-as-a-judge</b> (anything needing a natural-language rubric), <b>agent judge</b> (an agent that investigates, e.g. opens the produced spreadsheet and checks it).</li>
+    <li><b>Acting on results</b>: knobs are a model or effort-level swap, prompt/skill/tool hill-climbing, and <b>fixing the grader or the data</b> (often the eval itself is wrong). Usually you need a combination.</li>
+    <li><b>Future-looking capabilities</b>: beyond your known cases, track benchmarks such as the <b>ARC Prize</b>, whose goal is to solve problems nobody has seen.</li>
+  </ul>
+  <div class="box ok"><span class="bt">Which tool answers which question</span>Strengths and weaknesses → general evaluations (benchmarks + component metrics). Regression this week → <b>P0 cases</b>. Aligned with users → <b>logs</b>. How to make progress → <b>future-looking benchmarks</b>.</div>
+  <figure class="fig single"><img loading="lazy" src="figs/l7_168.jpg" alt=""><figcaption>Future-looking capabilities: characterise what you care about in a dataset, aim to ace unknown problems (ARC Prize).<span class="src">CME295 Lecture 7, slide 168</span></figcaption></figure>
+
+  <div class="quiz"><span class="qt">Evaluation</span>
+    <div class="qblock" data-ans="2"><div class="q">Two raters agree on 82% of items, but each says “Good” 90% of the time. Cohen's κ is about…</div>
+      <button class="opt">0.82: agreement is agreement</button>
+      <button class="opt">0.9</button>
+      <button class="opt">0: chance alone gives $p_e=0.9^2+0.1^2=0.82$</button>
+      <div class="expl">κ = (0.82 − 0.82)/(1 − 0.82) = 0. Their agreement is exactly what two people ignoring the text would reach.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Why does BLEU include a brevity penalty?</div>
+      <button class="opt">To reward long answers</button>
+      <button class="opt">BLEU is precision-based, so a very short output made only of safe words would otherwise score high</button>
+      <button class="opt">To handle synonyms</button>
+      <div class="expl">Precision ignores what you left out. BP = min(1, e^(1 − n_ref/n_pred)) punishes outputs shorter than the reference.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">Your judge prefers whichever answer is shown first. The cheapest fix?</div>
+      <button class="opt">Judge each pair in both orders and combine (a flip counts as a tie)</button>
+      <button class="opt">Use a 1–10 scale</button>
+      <button class="opt">Use the generator model as the judge</button>
+      <div class="expl">Swapping cancels a slot preference. A finer scale and self-judging make things worse (less consistency, self-enhancement bias).</div></div>
+    <div class="qblock" data-ans="3"><div class="q">An agent answers “I couldn't find a bear”, yet the trace shows the tool returned <code>{"name": "Teddy"}</code> inside 40 KB of JSON. Which failure is it?</div>
+      <button class="opt">Tool prediction: hallucinated tool</button>
+      <button class="opt">Tool call: no response</button>
+      <button class="opt">Tool prediction: wrong argument</button>
+      <button class="opt">Response generation: the tool output spams the context, so trim it or make it descriptive</button>
+      <div class="expl">The tool worked; the model failed to ground on it. Huge tool outputs bury the useful field.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">On AA-Omniscience (correct +1, wrong −1, abstain 0), when should a model answer?</div>
+      <button class="opt">Always: guessing never hurts</button>
+      <button class="opt">Only when its chance of being right is above 50%</button>
+      <button class="opt">Only when it is 100% sure</button>
+      <div class="expl">Expected score of answering = 2p − 1, positive only for p &gt; ½.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">Model A (Elo 1000) loses to a model rated 600. With K = 32, A's new rating is about…</div>
+      <button class="opt">1032</button>
+      <button class="opt">997</button>
+      <button class="opt">971: Δ = 0 − 0.91, so 1000 + 32 × (−0.91)</button>
+      <div class="expl">A big upset is big news: A loses ≈ 29 points, the underdog gains ≈ 29.</div></div>
+    <div class="qblock" data-ans="0"><div class="q">MaxxBench reworded tasks slightly (timestamp format, filename case) and scores fell sharply. What does that suggest?</div>
+      <button class="opt">Part of the original scores came from fitting the specific benchmark (benchmaxxing), not from general skill</button>
+      <button class="opt">The new tasks are much harder</button>
+      <button class="opt">The models were run at the wrong temperature</button>
+      <div class="expl">Causes found: imaginary constraints, betting new rules aren't tested, reward hacking on tests, calling other models over the network.</div></div>
+  </div>
+
+  <div class="vids"><span class="small">CME295 Lecture 7 (LLM Evaluation):</span>
+    <a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=0s">0:00 introduction</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=371s">6:11 human ratings</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=533s">8:53 Cohen's kappa</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=881s">14:41 rule-based metrics</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=1034s">17:14 pass@k</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=1735s">28:55 BLEU, METEOR, ROUGE</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=2028s">33:48 LLM-as-a-judge</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=2297s">38:17 prompt hill-climbing</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=2506s">41:46 structured outputs</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=2667s">44:27 judge biases</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=3214s">53:34 agent evaluation</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=4352s">1:12:32 benchmarks</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=5045s">1:24:05 benchmaxxing</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=5645s">1:34:05 Pareto frontier</a><a class="vid" target="_blank" href="https://www.youtube.com/watch?v=uoSynlTDyMs&t=6160s">1:42:40 best practices</a></div>
+</section>
+
+
+<!-- ======================= 15. INFERENCE & SERVING ======================= -->
 <section class="stage" id="s-infer" data-stage="Deployment · inference">
   <span class="stage-tag" style="background:var(--s9)">Deployment</span>
-  <h2>14 · Inference and serving: running the trained model fast and cheaply</h2>
+  <h2>15 · Inference and serving: running the trained model fast and cheaply</h2>
   <p class="lead">Training happens once; inference happens on <b>every request</b>, forever. This section follows one prompt from the moment it arrives: how the next token is chosen, why generating is slow, how to measure it, and the tricks (KV cache, GQA/MLA, PagedAttention, FlashAttention, speculative decoding) that make serving affordable.</p>
 
   <h3 id="whatinfer">What inference is (and what serving adds)</h3>
@@ -2172,10 +2534,10 @@ loss.backward(); optimizer.step()</pre>
   </div>
 </section>
 
-<!-- ======================= 15. CHEAT SHEET ======================= -->
+<!-- ======================= 16. CHEAT SHEET ======================= -->
 <section class="stage" id="s-sheet" data-stage="Review">
   <span class="stage-tag" style="background:var(--s0)">Review</span>
-  <h2>15 · Cheat sheet: every loss on one page</h2>
+  <h2>16 · Cheat sheet: every loss on one page</h2>
   <table>
     <tr><th>Stage</th><th>Loss / objective</th><th>One-line intuition</th></tr>
     <tr><td>Pretraining (decoder)</td><td>$-\frac1T\sum_t\log p_\theta(x_t\mid x_{&lt;t})$</td><td>Fine for being surprised by the next token</td></tr>
@@ -2197,7 +2559,7 @@ loss.backward(); optimizer.step()</pre>
     <tr><td>DAPO</td><td>$\frac{1}{\sum_i|o_i|}\sum_i\sum_t$, clip $[1-\epsilon_\text{low},1+\epsilon_\text{high}]$, keep $0&lt;\#\text{correct}&lt;G$</td><td>Every token counts equally; explore; skip dead groups</td></tr>
     <tr><td>Forward vs reverse KL</td><td>$\mathrm{KL}(P\|Q)$ vs $\mathrm{KL}(Q\|P)$</td><td>Cover every mode vs lock onto one</td></tr>
   </table>
-  <h3 id="sysformulas">Systems and inference formulas</h3>
+  <h3 id="sysformulas">Systems, evaluation and inference formulas</h3>
   <table>
     <tr><th>Quantity</th><th>Formula</th><th>One-line intuition</th></tr>
     <tr><td>Training memory</td><td>≈ 16 bytes/param (BF16 weights + grads, FP32 master + Adam $m,v$) + activations; ZeRO-3: $16/N$</td><td>A 7B model needs ~112 GB before activations</td></tr>
@@ -2207,6 +2569,11 @@ loss.backward(); optimizer.step()</pre>
     <tr><td>Roofline</td><td>$P=\min(P_\text{max},\,I\cdot B_\text{HBM})$, $I^\star=P_\text{max}/B_\text{HBM}$</td><td>Decode (I ≈ batch) is memory-bound; prefill (I ≈ n) compute-bound</td></tr>
     <tr><td>KV cache</td><td>$2\cdot n_\text{layers}\cdot n_\text{kv}\cdot d_\text{head}\cdot\text{bytes}$ per token; GQA saves $1-g/h$</td><td>~128 KiB/token for an 8B model</td></tr>
     <tr><td>Speculative decoding</td><td>accept w.p. $\min(1,q/p)$, else resample from $(q-p)_+$; $\tau=\frac{1-\alpha^{\gamma+1}}{1-\alpha}$</td><td>Lossless; speed comes from high acceptance α</td></tr>
+    <tr><td>Cohen's kappa</td><td>$\kappa=\frac{p_o-p_e}{1-p_e}$, $p_e=\sum_\ell P_1(\ell)P_2(\ell)$</td><td>Rater agreement beyond luck</td></tr>
+    <tr><td>BLEU</td><td>$\text{BP}\cdot\exp\big(\frac1N\sum_n\log p_n\big)$, $\text{BP}=\min(1,e^{1-n_\text{ref}/n_\text{pred}})$</td><td>Clipped n-gram precision, don't be too short</td></tr>
+    <tr><td>METEOR / ROUGE</td><td>$F_\text{mean}(1-\gamma(c/u_m)^\beta)$; ROUGE-N = n-gram recall, ROUGE-L = LCS</td><td>Balance P and R, keep order / cover the reference</td></tr>
+    <tr><td>Omniscience score</td><td>correct − incorrect (abstain = 0); answer iff $p&gt;\tfrac12$</td><td>Wrong costs more than “I don't know”</td></tr>
+    <tr><td>Elo</td><td>$E_A=\frac{1}{1+10^{(R_B-R_A)/400}}$, $R_A\leftarrow R_A+K(S_A-E_A)$</td><td>Wins count by how surprising they were</td></tr>
     <tr><td>Top-p / temperature</td><td>smallest set with $\sum p\ge p_0$; $P_\tau\propto e^{s/\tau}$</td><td>Cut the tail adaptively; sharpen or flatten</td></tr>
   </table>
   <div class="quiz"><span class="qt">Final exam: put it all together</span>
@@ -2240,8 +2607,13 @@ loss.backward(); optimizer.step()</pre>
       <button class="opt">Removing the KV cache</button>
       <button class="opt">Speculative decoding (or larger decode batches): decode is memory-bound, so use the idle compute to verify several drafted tokens per pass</button>
       <div class="expl">Slow streaming = high TPOT. Spare compute + memory-bound decode is exactly the situation speculative decoding exploits, losslessly.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">You must pick between two models for a customer-support agent. Model X tops a public leaderboard; Model Y scores 4 points lower. What should decide?</div>
+      <button class="opt">The leaderboard: it averages many benchmarks</button>
+      <button class="opt">Your own eval set (P0 cases + real logs, graded by tests and a human-calibrated LLM judge), plotted against cost on a Pareto frontier</button>
+      <button class="opt">Whichever has the longer answers</button>
+      <div class="expl">Public scores can be benchmaxxed and weighted for someone else's use case. Measure on your own distribution and include cost.</div></div>
   </div>
-  <p class="small" style="margin-top:30px">Built from: CME295 Lecture 3 slides and video (Amidi &amp; Amidi), CS224N Lectures 6–7 (Diyi Yang), CS224N Lecture 9 “Efficient Adaptation” (prompting, PEFT), the CS224N 2023 Lecture 10 video (Jesse Mu), the Hugging Face PEFT blog (Mangrulkar &amp; Paul, 2023), the Witteveen and Pattnaik PEFT/LoRA videos, Devlin et al. 2018 (BERT), Ouyang et al. 2022 (InstructGPT), Rafailov et al. 2023 (DPO), Zachary Huang's post-training and on-policy distillation videos, CME295 Lectures 5–6 (LLM systems, reasoning), CS224N 2026 Lectures 12–13 (Yejin Choi, reasoning), and Modular's LLM inference handbook. Figures are reproduced from those sources for personal study.</p>
+  <p class="small" style="margin-top:30px">Built from: CME295 Lecture 3 slides and video (Amidi &amp; Amidi), CS224N Lectures 6–7 (Diyi Yang), CS224N Lecture 9 “Efficient Adaptation” (prompting, PEFT), the CS224N 2023 Lecture 10 video (Jesse Mu), the Hugging Face PEFT blog (Mangrulkar &amp; Paul, 2023), the Witteveen and Pattnaik PEFT/LoRA videos, Devlin et al. 2018 (BERT), Ouyang et al. 2022 (InstructGPT), Rafailov et al. 2023 (DPO), Zachary Huang's post-training and on-policy distillation videos, CME295 Lectures 5–7 (LLM systems, reasoning, evaluation), CS224N 2026 Lectures 12–13 (Yejin Choi, reasoning), and Modular's LLM inference handbook. Figures are reproduced from those sources for personal study.</p>
 </section>
 
 </main>
