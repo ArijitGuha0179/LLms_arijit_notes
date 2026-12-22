@@ -1268,3 +1268,192 @@ function initElo() {
 window.addEventListener("DOMContentLoaded", () => {
   [initKappa, initNgram, initJudge, initDiag, initOmni, initIndex, initPareto, initElo].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
 });
+
+/* ================= Architecture, training, quantization, safety widgets ================= */
+const seeded = s0 => { let s = s0 >>> 0 || 1; return () => (s = (s * 16807) % 2147483647) / 2147483647; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+
+/* ---------- attention scaling ---------- */
+function initAttn() {
+  const w = $("#w-attn"); if (!w) return;
+  let seed = 3;
+  const upd = () => {
+    const d = 2 ** +$(".d", w).value, sc = $(".sc", w).checked; $(".dv", w).textContent = d;
+    const r = seeded(seed), q = Array.from({ length: d }, () => gauss(r));
+    const keys = Array.from({ length: 8 }, () => Array.from({ length: d }, () => gauss(r)));
+    const s = keys.map(k => k.reduce((a, v, i) => a + v * q[i], 0) / (sc ? Math.sqrt(d) : 1));
+    const m = Math.max(...s), e = s.map(x => Math.exp(x - m)), Z = e.reduce((a, b) => a + b, 0), p = e.map(x => x / Z);
+    const H = -p.reduce((a, x) => a + (x > 0 ? x * Math.log(x) : 0), 0), sd = Math.sqrt(s.reduce((a, x) => a + x * x, 0) / s.length);
+    const grad = p.reduce((a, x) => a + x * (1 - x), 0);
+    $(".bars", w).innerHTML = p.map((x, i) => `<div style="font-family:var(--mono);font-size:13px"><span style="display:inline-block;width:150px">key ${i + 1}: score ${s[i].toFixed(1)}</span>${hbar(x, "#2563eb", 300)} ${(100 * x).toFixed(1)}%</div>`).join("");
+    $(".out", w).textContent = `Score spread (RMS) = ${sd.toFixed(2)}  (≈ ${sc ? "1" : "√d_k = " + Math.sqrt(d).toFixed(1)})\n` +
+      `Largest weight ${(100 * Math.max(...p)).toFixed(1)}%, entropy ${H.toFixed(2)} nats (uniform over 8 = ${Math.log(8).toFixed(2)})\n` +
+      `Softmax gradient size Σ p(1−p) = ${grad.toFixed(3)}  ${grad < 0.1 ? "← nearly zero: saturated, learning stalls" : "← healthy"}`;
+  };
+  [".d", ".sc"].forEach(x => $(x, w).oninput = upd); $(".rnd", w).onclick = () => { seed = Math.floor(Math.random() * 1e6) + 1; upd(); }; upd();
+}
+
+/* ---------- parameter / FLOP calculator ---------- */
+function initParams() {
+  const w = $("#w-params"); if (!w) return;
+  const M = { gpt2: [12, 768, 12, 12, 3072, 0, 50257, 1], l8: [32, 4096, 32, 8, 14336, 1, 128256, 0], l70: [80, 8192, 64, 8, 28672, 1, 128256, 0] };
+  const f = [".L", ".d", ".h", ".kv", ".f", ".glu", ".V", ".tie"];
+  const set = k => { M[k].forEach((v, i) => { const el = $(f[i], w); if (el.type === "checkbox") el.checked = !!v; else el.value = v; }); upd(); };
+  const upd = () => {
+    const [L, d, h, kv, fh, , V] = f.map(s => +$(s, w).value), glu = $(".glu", w).checked, tie = $(".tie", w).checked;
+    const dh = d / h, attn = 2 * d * d + 2 * d * kv * dh, ffn = (glu ? 3 : 2) * d * fh, layer = attn + ffn;
+    const emb = V * d * (tie ? 1 : 2), N = L * layer + emb, Nb = N / 1e9;
+    const kvb = 2 * L * kv * dh * 2;
+    $(".out", w).textContent = `Per layer: attention ${(attn / 1e6).toFixed(1)}M (Q,O: 2d² + K,V: 2·d·${kv}·${dh}) + FFN ${(ffn / 1e6).toFixed(1)}M = ${(layer / 1e6).toFixed(1)}M\n` +
+      `${L} layers: ${(L * layer / 1e9).toFixed(2)}B + embeddings ${(emb / 1e9).toFixed(2)}B ${tie ? "(tied)" : "(input + output)"} = ${Nb.toFixed(2)}B parameters\n` +
+      `Forward ≈ 2N = ${(2 * N / 1e9).toFixed(1)} GFLOPs/token · training ≈ 6N = ${(6 * N / 1e9).toFixed(1)} GFLOPs/token → 15T tokens ≈ ${(6 * N * 15e12).toExponential(1)} FLOPs\n` +
+      `Weights: BF16 ${(2 * Nb).toFixed(1)} GB · INT4 ${(0.5 * Nb).toFixed(1)} GB · Adam training state ≈ ${(16 * Nb).toFixed(0)} GB\n` +
+      `KV cache: ${(kvb / 1024).toFixed(0)} KiB/token → ${(kvb * 32768 / 2 ** 30).toFixed(1)} GiB for one 32K-token sequence`;
+  };
+  f.forEach(s => $(s, w).oninput = upd); radio(w, "button[data-m]", b => set(b.dataset.m)); set("l8");
+}
+
+/* ---------- MoE routing ---------- */
+function initMoE() {
+  const w = $("#w-moe"); if (!w) return;
+  let seed = 11; const E = 8, T = 64;
+  const cols = ["#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed", "#0891b2", "#dc2626", "#65a30d"];
+  const upd = () => {
+    const sk = +$(".sk", w).value, k = +$(".k", w).value, cf = +$(".cf", w).value;
+    $(".skv", w).textContent = sk.toFixed(1); $(".kv", w).textContent = k; $(".cfv", w).textContent = cf.toFixed(2);
+    const r = seeded(seed), pref = Array.from({ length: E }, (_, i) => -sk * i / (E - 1) * 2);
+    const load = new Array(E).fill(0), Psum = new Array(E).fill(0); const cap = Math.floor(cf * T * k / E); let dropped = 0;
+    for (let t = 0; t < T; t++) {
+      const lg = pref.map(p => p + gauss(r)), m = Math.max(...lg), e = lg.map(x => Math.exp(x - m)), Z = e.reduce((a, b) => a + b, 0), g = e.map(x => x / Z);
+      g.forEach((x, i) => Psum[i] += x / T);
+      const top = g.map((x, i) => i).sort((a, b) => g[b] - g[a]).slice(0, k);
+      top.forEach(i => { if (load[i] < cap) load[i]++; else { dropped++; load[i]++; } });
+    }
+    const f = load.map(x => x / (T * k)), aux = E * f.reduce((a, x, i) => a + x * Psum[i], 0);
+    const mx = Math.max(cap, ...load);
+    $(".bars", w).innerHTML = load.map((x, i) => `<div style="font-family:var(--mono);font-size:13px;display:flex;align-items:center;gap:6px"><span style="width:80px">expert ${i + 1}</span><div style="position:relative;width:340px;height:14px;background:var(--soft);border-radius:3px"><div style="width:${Math.min(x, cap) / mx * 340}px;height:100%;background:${cols[i]};border-radius:3px"></div>${x > cap ? `<div style="position:absolute;left:${cap / mx * 340}px;top:0;height:100%;width:${(x - cap) / mx * 340}px;background:#fca5a5"></div>` : ""}<div style="position:absolute;left:${cap / mx * 340}px;top:-3px;bottom:-3px;border-left:2px dashed #dc2626"></div></div><span>${x}${x > cap ? ` (${x - cap} dropped)` : ""}</span></div>`).join("");
+    $(".out", w).textContent = `${T} tokens × top-${k} = ${T * k} assignments; capacity per expert = CF·T·k/E = ${cap} (dashed line).\n` +
+      `Dropped (overflow, skip the layer via the residual): ${dropped} (${(100 * dropped / (T * k)).toFixed(0)}%).\n` +
+      `Load-balancing loss E·Σ fᵢPᵢ = ${aux.toFixed(2)}  (1.00 = perfectly balanced). Lower the imbalance to see what the aux loss is pushing toward.`;
+  };
+  [".sk", ".k", ".cf"].forEach(x => $(x, w).oninput = upd); $(".rnd", w).onclick = () => { seed = Math.floor(Math.random() * 1e6) + 1; upd(); }; upd();
+}
+
+/* ---------- LR schedules ---------- */
+function initLR() {
+  const w = $("#w-lr"); if (!w) return;
+  const c = $("canvas", w);
+  const draw = () => {
+    const wu = +$(".wu", w).value / 100, dc = +$(".dc", w).value / 100, fl = +$(".fl", w).value;
+    $(".wuv", w).textContent = Math.round(wu * 100) + "%"; $(".dcv", w).textContent = Math.round(dc * 100) + "%"; $(".flv", w).textContent = Math.round(fl * 100) + "% of peak";
+    const cos = x => x < wu ? x / wu : fl + (1 - fl) * 0.5 * (1 + Math.cos(Math.PI * (x - wu) / (1 - wu)));
+    const wsd = x => x < wu ? x / wu : x < 1 - dc ? 1 : fl + (1 - fl) * (1 - (x - (1 - dc)) / dc);
+    const lin = x => x < wu ? x / wu : 1 - (1 - fl) * (x - wu) / (1 - wu);
+    const x = cv(c), L = 45, B = 25, Wd = c.width - L - 170, Ht = c.height - B - 15;
+    x.strokeStyle = line(); x.fillStyle = mut(); x.font = "12px sans-serif";
+    [0, 0.5, 1].forEach(v => { const y = 15 + Ht * (1 - v); x.beginPath(); x.moveTo(L, y); x.lineTo(L + Wd, y); x.stroke(); x.fillText(v === 1 ? "peak" : v, 8, y + 4); });
+    x.fillText("training progress →", L + Wd / 2 - 50, c.height - 6);
+    [["cosine", "#2563eb", cos], ["WSD (warmup-stable-decay)", "#d97706", wsd], ["linear decay", "#9ca3af", lin]].forEach(([n, col, fn], k) => {
+      x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath(); for (let i = 0; i <= 300; i++) { const p = i / 300, px = L + p * Wd, py = 15 + Ht * (1 - fn(p)); i ? x.lineTo(px, py) : x.moveTo(px, py); } x.stroke();
+      x.fillStyle = col; x.fillRect(L + Wd + 12, 20 + k * 20, 12, 12); x.fillStyle = ink(); x.fillText(n, L + Wd + 28, 30 + k * 20);
+    }); x.lineWidth = 1;
+    const area = fn => { let s = 0; for (let i = 0; i < 1000; i++) s += fn(i / 1000); return s / 1000; };
+    $(".out", w).textContent = `Average LR over the run: cosine ${(100 * area(cos)).toFixed(0)}%, WSD ${(100 * area(wsd)).toFixed(0)}%, linear ${(100 * area(lin)).toFixed(0)}% of peak.\n` +
+      `WSD stays at the peak longest; the loss drops sharply during its short final decay. Any checkpoint from the stable phase can be decayed later, so you can extend training without restarting the schedule.`;
+  };
+  [".wu", ".dc", ".fl"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- static vs continuous batching ---------- */
+function initBatch() {
+  const w = $("#w-batch"); if (!w) return;
+  let seed = 5;
+  const upd = () => {
+    const B = +$(".B", w).value, sp = +$(".sp", w).value; $(".Bv", w).textContent = B; $(".spv", w).textContent = sp.toFixed(1);
+    const r = seeded(seed), R = 16, len = Array.from({ length: R }, () => Math.max(1, Math.round(8 * (1 - sp) + 8 * sp * (0.2 + 1.8 * r() * r()))));
+    // static: groups of B, each group runs max(len) steps
+    const sSlots = Array.from({ length: B }, () => []); let tS = 0;
+    for (let g = 0; g < R; g += B) { const grp = len.slice(g, g + B), mx = Math.max(...grp); grp.forEach((l, j) => sSlots[j].push([tS, l, g + j, mx])); tS += mx; }
+    // continuous: each slot takes the next request when free
+    const cSlots = Array.from({ length: B }, () => []), free = new Array(B).fill(0); let next = 0;
+    while (next < R) { const j = free.indexOf(Math.min(...free)); cSlots[j].push([free[j], len[next], next, len[next]]); free[j] += len[next]; next++; }
+    const tC = Math.max(...free), tot = len.reduce((a, b) => a + b, 0), sc = Math.min(12, 640 / Math.max(tS, tC));
+    const cols = ["#93c5fd", "#fdba74", "#86efac", "#f9a8d4", "#c4b5fd", "#67e8f9", "#fca5a5", "#bef264"];
+    const lane = (slots, T) => slots.map((s, j) => `<div style="display:flex;align-items:center;gap:6px;margin:2px 0;font-family:var(--mono);font-size:11px"><span style="width:52px">slot ${j + 1}</span><div style="position:relative;height:18px;width:${T * sc}px;background:var(--soft);border-radius:3px">` +
+      s.map(([a, l, id, mx]) => `<div title="request ${id + 1}" style="position:absolute;left:${a * sc}px;width:${l * sc - 1}px;top:0;bottom:0;background:${cols[id % 8]};border-radius:2px;font-size:9px;color:#123;overflow:hidden">${id + 1}</div>` + (mx > l ? `<div style="position:absolute;left:${(a + l) * sc}px;width:${(mx - l) * sc - 1}px;top:0;bottom:0;background:repeating-linear-gradient(45deg,#ddd,#ddd 3px,transparent 3px,transparent 6px)"></div>` : "")).join("") + "</div></div>").join("");
+    $(".lanes", w).innerHTML = `<div class="small">Static batching (hatched = slot idle, waiting for the longest request in its batch)</div>${lane(sSlots, tS)}<div class="small" style="margin-top:6px">Continuous batching (a new request joins as soon as a slot frees up)</div>${lane(cSlots, tC)}`;
+    $(".out", w).textContent = `${R} requests, ${tot} output tokens in total.\nStatic: ${tS} steps, slot utilisation ${(100 * tot / (tS * B)).toFixed(0)}%.  Continuous: ${tC} steps, utilisation ${(100 * tot / (tC * B)).toFixed(0)}%  → ${(tS / tC).toFixed(2)}× faster.\nThe more output lengths vary, the bigger the win.`;
+  };
+  [".B", ".sp"].forEach(s => $(s, w).oninput = upd); $(".rnd", w).onclick = () => { seed = Math.floor(Math.random() * 1e6) + 1; upd(); }; upd();
+}
+
+/* ---------- quantization ---------- */
+function initQuant() {
+  const w = $("#w-quant"); if (!w) return;
+  const c = $("canvas", w); let seed = 9;
+  const draw = () => {
+    const b = +$(".b", w).value, G = +$(".g", w).value, ol = $(".ol", w).checked; $(".bv", w).textContent = b;
+    const r = seeded(seed), n = 128, wts = Array.from({ length: n }, () => 0.02 * gauss(r)); if (ol) wts[37] = 0.4;
+    const g = G || n, lv = 2 ** (b - 1) - 1, q = new Array(n);
+    for (let s = 0; s < n; s += g) { const blk = wts.slice(s, s + g), sc = Math.max(...blk.map(Math.abs)) / lv || 1; blk.forEach((v, i) => q[s + i] = Math.round(v / sc) * sc); }
+    const err = wts.map((v, i) => v - q[i]), mse = err.reduce((a, e) => a + e * e, 0) / n, sig = wts.reduce((a, v) => a + v * v, 0) / n;
+    const zeroed = wts.filter((v, i) => v !== 0 && q[i] === 0).length;
+    const x = cv(c), H = c.height, mid = H / 2, ys = (H / 2 - 10) / (ol ? 0.42 : 0.07), bw = c.width / n;
+    x.strokeStyle = line(); x.beginPath(); x.moveTo(0, mid); x.lineTo(c.width, mid); x.stroke();
+    if (G) { x.strokeStyle = "#d9770688"; for (let s = g; s < n; s += g) { x.beginPath(); x.moveTo(s * bw, 0); x.lineTo(s * bw, H); x.stroke(); } }
+    wts.forEach((v, i) => { x.fillStyle = "#93c5fd"; x.fillRect(i * bw + 1, Math.min(mid, mid - v * ys), bw - 2, Math.abs(v * ys)); x.fillStyle = "#1d4ed8"; x.fillRect(i * bw + 1, mid - q[i] * ys - 1, bw - 2, 2); });
+    x.fillStyle = ink(); x.font = "12px sans-serif"; x.fillText("light bars = original weights, dark ticks = quantized values" + (ol ? " (the outlier is clipped by the axis)" : ""), 8, 14);
+    const bits = b + (G ? 16 / g : 0);
+    $(".out", w).textContent = `${b}-bit symmetric, ${G ? `one FP16 scale per ${g} weights` : "one scale for the whole row"} → ${bits.toFixed(2)} bits/weight effective\n` +
+      `Signal-to-noise ${(10 * Math.log10(sig / mse)).toFixed(1)} dB · ${zeroed} of ${n} weights rounded to exactly 0` +
+      (ol && !G ? "\nThe single outlier sets the scale for everyone: most weights collapse to 0 or ±1 level. Try groups." : ol ? "\nGroups confine the outlier's damage to its own block." : "");
+  };
+  [".b", ".g", ".ol"].forEach(s => $(s, w).oninput = draw); $(".rnd", w).onclick = () => { seed = Math.floor(Math.random() * 1e6) + 1; draw(); }; w._redraw = draw; draw();
+}
+
+/* ---------- calibration ---------- */
+function initCalib() {
+  const w = $("#w-calib"); if (!w) return;
+  const c = $("canvas", w);
+  const data = (() => { const r = seeded(21), a = []; for (let i = 0; i < 3000; i++) { const z = gauss(r) * 1.2 + 0.6; const pTrue = 1 / (1 + Math.exp(-z)); a.push([z, r() < pTrue]); } return a; })();
+  const stats = (oc, T) => {
+    const bins = Array.from({ length: 10 }, () => [0, 0, 0]);
+    data.forEach(([z, y]) => { const conf0 = 1 / (1 + Math.exp(-z * oc / T)); const pred = conf0 >= 0.5, conf = pred ? conf0 : 1 - conf0, ok = pred === y; const b = Math.min(9, Math.floor(conf * 10)); bins[b][0]++; bins[b][1] += ok; bins[b][2] += conf; });
+    let ece = 0; bins.forEach(([n, k, s]) => { if (n) ece += n / data.length * Math.abs(k / n - s / n); });
+    return { bins, ece };
+  };
+  const draw = () => {
+    const oc = +$(".oc", w).value, T = +$(".T", w).value; $(".ocv", w).textContent = oc.toFixed(1) + "×"; $(".Tv", w).textContent = T.toFixed(1);
+    const { bins, ece } = stats(oc, T), x = cv(c), L = 50, B = 30, S = Math.min(c.height - B - 15, 220);
+    x.strokeStyle = line(); x.strokeRect(L, 15, S, S); x.setLineDash([4, 4]); x.beginPath(); x.moveTo(L, 15 + S); x.lineTo(L + S, 15); x.stroke(); x.setLineDash([]);
+    bins.forEach(([n, k, s], i) => { if (!n) return; const acc = k / n, bx = L + i / 10 * S; x.fillStyle = "#2563eb"; x.fillRect(bx + 2, 15 + S * (1 - acc), S / 10 - 4, S * acc); x.fillStyle = "rgba(220,38,38,.35)"; const cf = s / n; x.fillRect(bx + 2, 15 + S * (1 - Math.max(acc, cf)), S / 10 - 4, S * Math.abs(cf - acc)); });
+    x.fillStyle = mut(); x.font = "12px sans-serif"; x.fillText("confidence →", L + S / 2 - 35, c.height - 8); x.fillText("accuracy", 2, 25);
+    x.fillStyle = ink(); x.fillText("blue = accuracy per confidence bin", L + S + 20, 40); x.fillStyle = "#dc2626"; x.fillText("red = gap to perfect calibration (diagonal)", L + S + 20, 60);
+    x.fillStyle = ink(); x.font = "16px sans-serif"; x.fillText(`ECE = ${(100 * ece).toFixed(1)}%`, L + S + 20, 100);
+    $(".out", w).textContent = `Logits multiplied by ${oc.toFixed(1)} (overconfidence, as after RLHF), then divided by T = ${T.toFixed(1)}.\nECE = ${(100 * ece).toFixed(1)}%. ` + (Math.abs(oc / T - 1) < 0.15 ? "Calibrated: confidence matches accuracy. Accuracy never changed; only the confidences did." : oc / T > 1 ? "Overconfident: bars sit below the diagonal." : "Underconfident: bars sit above the diagonal.");
+  };
+  $(".fit", w).onclick = () => { const oc = +$(".oc", w).value; let best = [1, 9]; for (let T = 0.5; T <= 3.001; T += 0.1) { const e = stats(oc, T).ece; if (e < best[1]) best = [T, e]; } $(".T", w).value = best[0].toFixed(1); draw(); };
+  [".oc", ".T"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- watermark ---------- */
+function initWM() {
+  const w = $("#w-wm"); if (!w) return;
+  let seed = 17;
+  const upd = () => {
+    const T = +$(".T", w).value, g = +$(".g", w).value, dl = +$(".dl", w).value, pa = +$(".pa", w).value;
+    $(".Tv", w).textContent = T; $(".gv", w).textContent = g.toFixed(2); $(".dlv", w).textContent = dl.toFixed(1); $(".pav", w).textContent = Math.round(pa * 100) + "%";
+    const r = seeded(seed), pg = g * Math.exp(dl) / (g * Math.exp(dl) + 1 - g);
+    let G = 0; const show = [];
+    for (let i = 0; i < T; i++) { const para = r() < pa, green = r() < (para ? g : pg); G += green; if (i < 60) show.push(green); }
+    const z = (G - g * T) / Math.sqrt(T * g * (1 - g));
+    $(".toks", w).innerHTML = show.map(x => `<span style="display:inline-block;width:14px;height:14px;margin:1px;border-radius:3px;background:${x ? "#22c55e" : "#ef4444"}"></span>`).join("") + (T > 60 ? ` <span class="small">… first 60 of ${T} tokens</span>` : "");
+    $(".out", w).textContent = `With δ = ${dl}, a green token is chosen with probability ≈ ${pg.toFixed(2)} (vs γ = ${g.toFixed(2)} for human text).\n` +
+      `Green tokens: ${G} of ${T} (expected by chance: ${(g * T).toFixed(1)})\nz = (${G} − ${(g * T).toFixed(1)}) / √(${T}·${g.toFixed(2)}·${(1 - g).toFixed(2)}) = ${z.toFixed(2)}  → ${z > 4 ? "watermark detected (z > 4)" : "not detected"}`;
+  };
+  [".T", ".g", ".dl", ".pa"].forEach(s => $(s, w).oninput = upd); $(".rnd", w).onclick = () => { seed = Math.floor(Math.random() * 1e6) + 1; upd(); }; upd();
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  [initAttn, initParams, initMoE, initLR, initBatch, initQuant, initCalib, initWM].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
+});
