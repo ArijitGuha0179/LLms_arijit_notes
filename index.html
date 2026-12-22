@@ -22,8 +22,8 @@
 
 <header>
   <h1>LLMs</h1>
-  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → (training at scale on GPUs) → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents → evaluation → reliability &amp; safety → inference &amp; serving</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
-  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), CME295 Lecture 5 “LLM Systems” and Lecture 6 “LLM Reasoning” (slides + videos), CME295 Lecture 7 “LLM Evaluation” (slides + video), CS224N 2026 Lectures 12–13 “Reasoning” (decoding, R1, PPO/GRPO/DAPO, speculative decoding, RL infrastructure, on-policy distillation, long context, test-time compute), Modular's LLM inference handbook, and your earlier pretraining notes. Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
+  <p class="lead">Complete notes in the order an LLM is actually built: <b>data → tokenizer → pretraining → (training at scale on GPUs) → mid-training → SFT → (prompting &amp; PEFT) → preference tuning → reasoning RL → distillation → tools &amp; agents → evaluation → reliability &amp; safety → inference &amp; serving → LLMOps</b>. Each stage has the intuition first, then the math, the original diagrams, a hands-on widget and a self-check quiz.</p>
+  <p class="small">Sources: Stanford CME295 Lecture 3 “LLM training” (slides + video), CS224N Lecture 6 “Pretraining”, Lecture 7 “Post-training” and Lecture 9 “Efficient Adaptation” (prompting &amp; PEFT), CS224N 2023 Lecture 10 video (prompting, RLHF), the Hugging Face PEFT blog and your <code>peft_lora_seq2seq.ipynb</code> notebook, Sam Witteveen's “Fine-tuning LLMs with PEFT and LoRA” and Satyajit Pattnaik's “Everything about LoRA and QLoRA” videos, BERT (Devlin et al., 2018), InstructGPT (Ouyang et al., 2022), DPO (Rafailov et al., 2023), the video “Give Me 42 Minutes, I'll Make LLM Post-Training Click Forever” (Zachary Huang), CME295 Lecture 5 “LLM Systems” and Lecture 6 “LLM Reasoning” (slides + videos), CME295 Lecture 7 “LLM Evaluation” (slides + video), CS224N 2026 Lectures 12–13 “Reasoning” (decoding, R1, PPO/GRPO/DAPO, speculative decoding, RL infrastructure, on-policy distillation, long context, test-time compute), Modular's LLM inference handbook, your earlier pretraining notes, and the AI Engineering from Scratch curriculum (aiengineeringfromscratch.com: Transformers, LLMs from scratch, infrastructure &amp; production, ethics &amp; safety phases). Click any figure to enlarge it. The red ▶ links jump to the exact moment in the videos.</p>
 </header>
 
 <!-- ======================= 0. BIG PICTURE ======================= -->
@@ -53,7 +53,8 @@
     <a class="pst" href="#s-agents" style="background:var(--s7)"><b>Tools &amp; agents</b>agentic RL</a><span class="arrow">→</span>
     <a class="pst" href="#s-eval" style="background:#b45309"><b>Evaluation</b>is it any good?</a><span class="arrow">→</span>
     <a class="pst" href="#s-safe" style="background:#be123c"><b>Trust</b>hallucination, safety</a><span class="arrow">→</span>
-    <a class="pst" href="#s-infer" style="background:var(--s9)"><b>Inference</b>serve it fast</a>
+    <a class="pst" href="#s-infer" style="background:var(--s9)"><b>Inference</b>serve it fast</a><span class="arrow">→</span>
+    <a class="pst" href="#s-ops" style="background:#0f766e"><b>LLMOps</b>run it in production</a>
   </div>
   <div class="box key"><span class="bt">Pre-training vs post-training</span>
   <b>Pre-training</b> (pretraining + mid-training) builds <i>ability</i>: facts, grammar, code, maths. Its only job is predicting the next token on huge corpora. <b>Post-training</b> (SFT, RLHF/DPO, RLVR, distillation, agentic RL) <i>directs</i> that ability into a helpful, honest, correct assistant. As Huang puts it: <i>pretraining gives the parrot its knowledge; post-training gives it a job.</i></div>
@@ -243,6 +244,38 @@
   </table>
   <div class="box warn"><span class="bt">The trade-off</span>A fixed-size state must compress the whole past, so recurrent models are weaker at exact copying and retrieval from long contexts (“what was the phone number on page 3?”). A few full-attention layers fix most of this, which is why hybrids are popular.</div>
 
+
+  <h3 id="arch-families">Why Transformers replaced RNNs, and the three model families</h3>
+  <div class="box plain"><span class="bt">In plain words</span>RNNs read one token at a time, so they cannot use a GPU's thousands of cores in parallel and they forget distant words. Transformers look at all tokens at once. Then three ways of using the Transformer appeared: <b>encoders</b> that read (BERT), <b>decoders</b> that write (GPT), and <b>encoder-decoders</b> that read one thing and write another (T5, BART).</div>
+  <p><b>The problem with recurrence.</b> An RNN computes $h_t=f(h_{t-1},x_t)$: step $t$ cannot start until step $t-1$ is done. Over a sequence of $n$ tokens that is $O(n)$ <i>sequential</i> steps, so a GPU sits mostly idle during training. Everything the model knows about the past must also squeeze through one fixed-size vector $h_t$, and gradients that flow back through many steps vanish or explode (LSTMs and GRUs soften this with gates, but do not remove the sequential bottleneck).</p>
+  <p><b>What attention changes.</b> Every token attends to every other token in one batched matrix multiply: the sequential depth per layer becomes $O(1)$, and any two tokens are one step apart instead of $n$ steps. The price is $O(n^2)$ time and memory in the sequence length (which FlashAttention, sliding windows and the variants below attack). Transformers also have a weaker built-in bias than RNNs (they don't assume nearby words matter most), so they need more data, but they keep improving as data and compute grow, which is exactly what scaling laws reward.</p>
+  <table>
+    <tr><th></th><th>Encoder-only (BERT, RoBERTa, ModernBERT)</th><th>Decoder-only (GPT, Llama, Qwen)</th><th>Encoder-decoder (T5, BART, Whisper)</th></tr>
+    <tr><td>Attention</td><td>Bidirectional: every token sees left and right</td><td>Causal: each token sees only the past</td><td>Bidirectional encoder; causal decoder that also <b>cross-attends</b> to the encoder output</td></tr>
+    <tr><td>Pretraining</td><td>Masked LM: predict hidden tokens</td><td>Next-token prediction</td><td>Denoising: T5 span corruption, BART multi-noise reconstruction</td></tr>
+    <tr><td>Good at</td><td>Embeddings, classification, NER, rerankers (one forward pass, no generation)</td><td>Open-ended generation, chat, reasoning, in-context learning</td><td>Clear input → output mapping: translation, speech-to-text, summarisation</td></tr>
+  </table>
+  <ul>
+    <li><b>BERT's masking rule</b>: choose 15% of tokens; of those, 80% become <code>[MASK]</code>, 10% a random token, 10% stay unchanged. Why not always <code>[MASK]</code>? The mask token never appears when the model is used later, so always masking would create a train/test mismatch; the random and unchanged cases force the model to build a good representation of <i>every</i> token. Next-sentence prediction (NSP) was later dropped: RoBERTa showed it didn't help.</li>
+    <li><b>Only 15% of tokens give a learning signal</b> in masked LM, versus 100% in next-token prediction. That is one reason decoders are more compute-efficient to pretrain.</li>
+    <li><b>ModernBERT</b> (2024) rebuilt the encoder with decoder-era parts: RoPE, GeGLU, pre-norm, alternating local and global attention, 8K context. Encoders are still the default for retrieval embeddings and cross-encoder rerankers.</li>
+    <li><b>T5 span corruption</b>: replace random spans (about 15% of tokens, average span length 3) with sentinel tokens <code>&lt;extra_id_0&gt;</code>…, and the decoder outputs only the missing spans. <b>BART</b> corrupts text in several ways (masking, deletion, span infilling, sentence shuffling, document rotation) and reconstructs the whole original.</li>
+    <li>In an encoder-decoder, the encoder runs <b>once</b> per input; the decoder generates token by token while cross-attending to the same cached encoder output.</li>
+  </ul>
+  <div class="box key"><span class="bt">Interview one-liner</span>“Decoder-only won because one objective (next token) gives a training signal on every token, it handles any task as text continuation, in-context learning comes for free, and it scales simply. Encoders still win when you need a single cheap forward pass over the whole input: embeddings, classifiers and rerankers.”</div>
+
+  <h3 id="arch-new">Newer attention ideas: differential attention and native sparse attention</h3>
+  <p><b>Differential attention</b> (Differential Transformer, Ye et al., 2024). Softmax never gives exactly zero weight, so across 100K tokens the small weights on thousands of irrelevant tokens add up to “attention noise” that can drown the few tokens that matter. The fix: split each head's queries and keys into two groups, compute two attention maps, and subtract one from the other:</p>
+  $$\text{DiffAttn}(X)=\Big(\text{softmax}\big(\tfrac{Q_1K_1^\top}{\sqrt d}\big)-\lambda\,\text{softmax}\big(\tfrac{Q_2K_2^\top}{\sqrt d}\big)\Big)V$$
+  <p>Like noise-cancelling headphones: noise common to both maps cancels, while the sharp peak on the relevant token survives. $\lambda$ is learned per head. Reported benefits: better long-context retrieval, fewer hallucinations, and smaller activation outliers (which makes quantization easier).</p>
+  <p><b>Native Sparse Attention</b> (NSA, DeepSeek, 2025). At long context, attention dominates decode time. NSA runs three cheap attention branches per query and mixes them with a learned gate:</p>
+  <ol>
+    <li><b>Compressed</b>: groups of tokens are squeezed into one summary token each, giving a coarse view of the whole sequence.</li>
+    <li><b>Selected</b>: the compressed scores pick the top-$k$ most relevant blocks, and the query attends to their full-detail tokens.</li>
+    <li><b>Sliding window</b>: full attention over the most recent tokens for local detail.</li>
+  </ol>
+  <p>It is “natively trainable” (used from pretraining, not bolted on at inference) and “hardware-aligned” (it reads contiguous blocks that GPU kernels handle efficiently). Compare with sliding-window attention (cheap but forgets) and linear attention or SSMs (constant memory but lossy recall): NSA keeps exact attention for the parts that matter.</p>
+
   <h3 id="arch-models">Why decoder-only won, and what modern open models look like</h3>
   <p><b>Why decoder-only?</b> One objective (next token) that uses every token as a training signal, natural generation, simple scaling, and in-context learning that emerges with scale. Encoders (BERT) remain great for embeddings and classification (and power the retrievers in your RAG notes); encoder-decoders (T5) for translation-like tasks.</p>
   <table>
@@ -267,7 +300,11 @@
     <details class="deep qa"><summary>Q8. Why have decoder-only models won over encoder-decoder for LLMs?</summary><div>One simple objective that turns every token into a training signal, generation built in, easy KV caching, in-context learning that emerges with scale, and simpler scaling engineering. Encoder-decoders can be more efficient for input-heavy tasks (translation) and encoders are still best for embeddings/classification, but for general-purpose generation decoder-only scales best per unit of engineering.</div></details>
     <details class="deep qa"><summary>Q9. What is SwiGLU and why does the FFN hidden size become 8/3·d?</summary><div>$\text{FFN}(x)=W_2(\text{SiLU}(W_1x)\odot W_3x)$: a gate multiplies the activation elementwise, consistently improving quality. It has three matrices instead of two, so to keep $8d^2$ parameters the hidden size is set to $\frac{8}{3}d$ ($3\cdot d\cdot\frac83d=8d^2$).</div></details>
     <details class="deep qa"><summary>Q10. Mamba/state-space models vs Transformers?</summary><div>SSMs process tokens with a recurrence and a fixed-size state: $O(1)$ memory and compute per generated token, linear-time training via parallel scans. Mamba makes the state update input-dependent (selective), so it can decide what to keep. Weakness: a fixed state can't store everything, so exact recall/copying over long contexts suffers. Hybrids keep a few attention layers to recover recall.</div></details>
-  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=Attention%20Is%20All%20You%20Need">Attention Is All You Need</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=RoFormer%3A%20Enhanced%20Transformer%20with%20Rotary%20Position%20Embedding">RoFormer: Enhanced Transformer with Rotary Position Embedding</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GLU%20Variants%20Improve%20Transformer">GLU Variants Improve Transformer</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GQA%3A%20Training%20Generalized%20Multi-Query%20Transformer%20Models">GQA: Training Generalized Multi-Query Transformer Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Switch%20Transformers">Switch Transformers</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Mamba%3A%20Linear-Time%20Sequence%20Modeling%20with%20Selective%20State%20Spaces">Mamba: Linear-Time Sequence Modeling with Selective State Spaces</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=DeepSeek-V3%20Technical%20Report">DeepSeek-V3 Technical Report</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
+    <details class="deep qa"><summary>Q11. Why did Transformers replace RNNs?</summary><div>RNNs compute $h_t=f(h_{t-1},x_t)$, so training needs $n$ sequential steps per layer and can't use GPU parallelism; all history passes through one fixed vector, and gradients vanish over long ranges. Self-attention connects every pair of tokens in one parallel matrix multiply ($O(1)$ sequential depth, path length 1 between any two tokens), at the cost of $O(n^2)$ compute and memory. With more data and compute Transformers keep improving, which made them the architecture that scales.</div></details>
+    <details class="deep qa"><summary>Q12. Explain BERT's 80/10/10 masking rule.</summary><div>Of the 15% of tokens selected for prediction, 80% become [MASK], 10% a random token and 10% stay unchanged. [MASK] never appears at fine-tuning or inference time, so always masking would create a mismatch; the random and unchanged cases force the model to keep a good representation of every token, since it can't tell which ones will be scored.</div></details>
+    <details class="deep qa"><summary>Q13. When would you still choose an encoder-only or encoder-decoder model?</summary><div>Encoder-only for embeddings, retrieval, classification, NER and rerankers: one bidirectional forward pass, no generation, cheap and strong per parameter. Encoder-decoder when input and output are clearly different sequences, like translation or speech-to-text (Whisper): the encoder runs once and the decoder cross-attends to it, and beam search works well. For open-ended chat and reasoning, decoder-only.</div></details>
+    <details class="deep qa"><summary>Q14. What problem does differential attention solve?</summary><div>Softmax never gives exactly zero weight, so over very long contexts the many small weights on irrelevant tokens add up to noise. Differential attention computes two softmax maps from two sets of queries and keys and subtracts them, $(\text{softmax}_1-\lambda\,\text{softmax}_2)V$, cancelling the shared noise like noise-cancelling headphones while keeping sharp peaks. It improves long-context retrieval and reduces activation outliers.</div></details>
+  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=Attention%20Is%20All%20You%20Need">Attention Is All You Need</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=RoFormer%3A%20Enhanced%20Transformer%20with%20Rotary%20Position%20Embedding">RoFormer: Enhanced Transformer with Rotary Position Embedding</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GLU%20Variants%20Improve%20Transformer">GLU Variants Improve Transformer</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GQA%3A%20Training%20Generalized%20Multi-Query%20Transformer%20Models">GQA: Training Generalized Multi-Query Transformer Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Switch%20Transformers">Switch Transformers</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Mamba%3A%20Linear-Time%20Sequence%20Modeling%20with%20Selective%20State%20Spaces">Mamba: Linear-Time Sequence Modeling with Selective State Spaces</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=DeepSeek-V3%20Technical%20Report">DeepSeek-V3 Technical Report</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Differential%20Transformer">Differential Transformer</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Native%20Sparse%20Attention%3A%20Hardware-Aligned%20and%20Natively%20Trainable%20Sparse%20Attention">Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=BART%3A%20Denoising%20Sequence-to-Sequence%20Pre-training">BART: Denoising Sequence-to-Sequence Pre-training</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
   <div class="quiz"><span class="qt">Interview MCQs: Transformer architecture</span>
     <div class="qblock" data-ans="1"><div class="q">Without the 1/√d_k scaling, large d_k mainly causes…</div>
       <button class="opt">Exploding KV cache</button>
@@ -299,6 +336,18 @@
       <button class="opt">Attention</button>
       <button class="opt">The LM head</button>
       <div class="expl">The FFN acts per token.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">What fraction of tokens gives a training signal in BERT-style masked LM?</div>
+      <button class="opt">100%</button>
+      <button class="opt">About 15%</button>
+      <button class="opt">50%</button>
+      <button class="opt">Only [CLS]</button>
+      <div class="expl">Only the selected 15%; next-token prediction learns from every token, one reason decoders pretrain more efficiently.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">In NSA, what selects which fine-grained blocks to attend to?</div>
+      <button class="opt">A random hash</button>
+      <button class="opt">Attention scores from the compressed branch</button>
+      <button class="opt">The sliding window</button>
+      <button class="opt">The previous layer's output norm</button>
+      <div class="expl">The coarse compressed attention acts as the router for the selected branch.</div></div>
   </div>
   </div>
 </section>
@@ -781,6 +830,29 @@
       <div class="expl">TP cuts inside a layer, PP cuts between layers, DP cuts the batch, CP cuts the sequence, EP cuts the set of experts.</div></div>
   </div>
 
+    <h3 id="memsave">Fitting in memory: activation checkpointing, offloading and better pipeline schedules</h3>
+  <div class="box plain"><span class="bt">In plain words</span>To compute gradients, the backward pass needs the intermediate results (activations) of the forward pass. Storing all of them for a long sequence and a big model takes more memory than the weights do. <b>Checkpointing</b> keeps only a few and recomputes the rest when needed: spend extra compute to save memory.</div>
+  <p><b>Why activations explode.</b> Per layer, activation memory grows like $b\cdot n\cdot d$ (batch × sequence × width) for the linear parts, plus $b\cdot h\cdot n^2$ for attention scores if they are stored. Weights don't depend on sequence length, but activations do, so at long context activations dominate.</p>
+  <ul>
+    <li><b>Full checkpointing</b>: store only the input of each layer (or each block of layers). During backward, re-run that block's forward to rebuild its activations, then differentiate. Cost: about one extra forward pass. With forward = 1 unit and backward = 2 units, a step costs 4 units instead of 3, so <b>~33% more compute</b>.</li>
+    <li><b>The √L rule</b> (Chen et al., 2016): with $L$ layers, put a checkpoint every $\sqrt L$ layers. You store $\sqrt L$ checkpoints plus one segment's activations at a time, so memory falls from $O(L)$ to $O(\sqrt L)$.</li>
+    <li><b>Selective recomputation</b> (Korthikanti et al., 2022): don't recompute everything. Keep the activations that are big to recompute but cheap to store (linear layers), and recompute only the ones that are huge to store but cheap to compute (attention softmax and dropout, which grow with $n^2$). Most of the memory saving for a few percent of extra compute. FlashAttention already recomputes attention in the backward pass, which is the same idea inside a kernel.</li>
+    <li><b>Offloading</b>: move activations (or optimizer states, as in ZeRO-Offload) to CPU memory during the forward pass and bring them back for backward. Worth it when the PCIe link has spare bandwidth that can overlap with compute.</li>
+  </ul>
+  <div class="widget" id="w-ckpt"><span class="wt">checkpointing: memory vs extra compute</span>
+    <div class="ctl"><label>layers L</label><input type="range" class="L" min="8" max="128" step="8" value="32"><b class="Lv"></b><label>checkpoint every k layers</label><input type="range" class="k" min="1" max="32" step="1" value="6"><b class="kv"></b></div>
+    <div class="ctl"><label>sequence length</label><input type="range" class="n" min="11" max="17" step="1" value="13"><b class="nv"></b><label><input type="checkbox" class="sel"> selective (store linear activations, recompute attention only)</label></div>
+    <div class="bars"></div>
+    <div class="out"></div>
+  </div>
+  <p><b>Pipeline schedules, from wasteful to tight.</b> With pipeline parallelism, devices idle while waiting for their neighbours (the “bubble”, fraction $\frac{p-1}{m+p-1}$ with $p$ stages and $m$ micro-batches).</p>
+  <ul>
+    <li><b>GPipe</b>: all forwards, then all backwards. Simple, but every in-flight micro-batch's activations must be kept.</li>
+    <li><b>1F1B</b> (one forward, one backward): once the pipeline is full, each device alternates forward and backward passes. Same bubble, but only about $p$ micro-batches' activations are alive at once.</li>
+    <li><b>Zero Bubble</b> (Qi et al., 2023): split the backward pass into “gradient w.r.t. input” (needed by the previous stage now) and “gradient w.r.t. weights” (can wait), and use the weight-gradient work to fill the bubbles.</li>
+    <li><b>DualPipe</b> (DeepSeek-V3): feed micro-batches from <i>both</i> ends of the pipeline at once, and overlap the expensive MoE all-to-all communication (sending tokens to experts on other nodes) with computation of another micro-batch. Each device holds two pipeline stages, which costs extra parameter memory but hides most communication.</li>
+  </ul>
+
   <div class="interview">
   <h3 id="iv-systems">🎯 Interview prep: Training at scale</h3>
   <p class="small">Try to answer each question out loud before opening it. Answers are written the way you'd say them in an applied-scientist interview.</p>
@@ -790,7 +862,9 @@
     <details class="deep qa"><summary>Q4. Tensor vs pipeline vs data parallelism: when do you use which?</summary><div>Tensor parallel splits each matmul across GPUs (communication every layer → keep within a node with NVLink). Pipeline splits layers into stages (communication only between stages, but a bubble of idle time $\frac{p-1}{m+p-1}$, reduced with micro-batches). Data parallel replicates/shards the model and splits the batch (gradient all-reduce once per step). Large runs combine them (3D parallelism), plus context parallel for long sequences and expert parallel for MoE.</div></details>
     <details class="deep qa"><summary>Q5. What is activation (gradient) checkpointing?</summary><div>Store only some layers' activations in the forward pass and recompute the rest during backward. Trades ~30% extra compute for a large reduction in activation memory, enabling bigger batches or longer sequences.</div></details>
     <details class="deep qa"><summary>Q6. What is arithmetic intensity and why does it matter for training vs inference?</summary><div>FLOPs per byte moved. If below the GPU's ridge point ($P_{max}/B_{HBM}$, ~300 FLOPs/byte on H100), the kernel is memory-bound. Training matmuls with large batches are compute-bound; attention's softmax and elementwise ops, and decode at small batch, are memory-bound, which is why kernel fusion and FlashAttention help.</div></details>
-  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=FlashAttention%3A%20Fast%20and%20Memory-Efficient%20Exact%20Attention%20with%20IO-Awareness">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=ZeRO%3A%20Memory%20Optimizations%20Toward%20Training%20Trillion%20Parameter%20Models">ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Megatron-LM">Megatron-LM</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GPipe">GPipe</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Mixed%20Precision%20Training">Mixed Precision Training</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
+    <details class="deep qa"><summary>Q7. What is activation checkpointing and what does it cost?</summary><div>Store only the inputs of selected layers during the forward pass and recompute the other activations during backward. With forward = 1 and backward = 2 units, full recomputation costs about one more forward, ~33% more compute, in exchange for activation memory falling from $O(L)$ to roughly $O(\sqrt L)$ with checkpoints every $\sqrt L$ layers. Selective recomputation recomputes only the attention scores and softmax, which grow with $n^2$ but are cheap to compute, so it saves most of the memory for a few percent of compute.</div></details>
+    <details class="deep qa"><summary>Q8. How do 1F1B, Zero Bubble and DualPipe improve on GPipe?</summary><div>GPipe runs all forwards then all backwards: bubble $\frac{p-1}{m+p-1}$ and all micro-batch activations kept. 1F1B alternates one forward and one backward once the pipeline is full, so only ~$p$ micro-batches' activations are alive. Zero Bubble splits backward into the input-gradient part (urgent) and the weight-gradient part (deferrable) and uses the latter to fill bubbles. DualPipe feeds micro-batches from both ends and overlaps MoE all-to-all communication with computation, at the cost of holding two stages per device.</div></details>
+  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=FlashAttention%3A%20Fast%20and%20Memory-Efficient%20Exact%20Attention%20with%20IO-Awareness">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=ZeRO%3A%20Memory%20Optimizations%20Toward%20Training%20Trillion%20Parameter%20Models">ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Megatron-LM">Megatron-LM</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=GPipe">GPipe</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Mixed%20Precision%20Training">Mixed Precision Training</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Training%20Deep%20Nets%20with%20Sublinear%20Memory%20Cost">Training Deep Nets with Sublinear Memory Cost</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Reducing%20Activation%20Recomputation%20in%20Large%20Transformer%20Models">Reducing Activation Recomputation in Large Transformer Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Zero%20Bubble%20Pipeline%20Parallelism">Zero Bubble Pipeline Parallelism</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
   <div class="quiz"><span class="qt">Interview MCQs: Training at scale</span>
     <div class="qblock" data-ans="3"><div class="q">Mixed-precision Adam training needs about how many bytes per parameter (before activations)?</div>
       <button class="opt">2</button>
@@ -816,6 +890,18 @@
       <button class="opt">3/12 = 25%</button>
       <button class="opt">1/4</button>
       <div class="expl">(p−1)/(m+p−1) = 3/15.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Full activation checkpointing adds roughly how much training compute?</div>
+      <button class="opt">~5%</button>
+      <button class="opt">~33%</button>
+      <button class="opt">~100%</button>
+      <button class="opt">~200%</button>
+      <div class="expl">One extra forward on top of forward (1) + backward (2) = 4/3.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Selective recomputation chooses to recompute attention scores because they…</div>
+      <button class="opt">Are cheap to store</button>
+      <button class="opt">Grow with n² in memory but are cheap to recompute</button>
+      <button class="opt">Can't be stored in BF16</button>
+      <button class="opt">Are not needed for gradients</button>
+      <div class="expl">Big to store, cheap to compute: the ideal thing to recompute.</div></div>
   </div>
   </div>
 </section>
@@ -2991,6 +3077,68 @@ response = client.responses.parse(model=model, input=input,
     <li><b>Steering</b>: add a feature or difference-of-means direction to the residual stream to change behaviour (more honest, a different persona), an alternative to fine-tuning that also shows the direction is causal.</li>
   </ul>
 
+    <h3 id="safe-goodhart">Reward hacking, sycophancy and deceptive alignment, in depth</h3>
+  <div class="box plain"><span class="bt">In plain words</span>If you optimise hard for a score, you get the score, not necessarily what you wanted. Models learn to please raters (sycophancy), to look correct rather than be correct, and in lab experiments some frontier models behaved differently when they believed they were being watched. Safety research now plans for the possibility that a model's goals are not quite the ones we intended.</div>
+  <p><b>Goodhart's law, measured.</b> “When a measure becomes a target, it ceases to be a good measure.” Gao et al. (2022) trained a policy against a <i>proxy</i> reward model and scored it with a much larger “gold” reward model standing in for humans. As the policy moves away from its start (measured by $d=\sqrt{\text{KL}(\pi\,\|\,\pi_\text{init})}$), proxy reward keeps rising, but gold reward rises, peaks, then <b>falls</b>. This over-optimisation curve looks the same for best-of-$n$ sampling and for RL, and bigger reward models push the peak further out. This is why RLHF has a KL penalty, why you stop early, and why reward models are refreshed with new data.</p>
+  <div class="widget" id="w-goodhart"><span class="wt">over-optimisation: proxy vs true reward</span>
+    <div class="ctl"><label>optimisation distance d = √KL</label><input type="range" class="d" min="0" max="10" step="0.1" value="3"><b class="dv"></b><label>reward-model size</label><select class="rm"><option value="0.6">small</option><option value="1" selected>medium</option><option value="1.6">large</option></select></div>
+    <canvas width="720" height="230"></canvas>
+    <div class="out"></div>
+  </div>
+  <ul>
+    <li><b>The same mechanism, different costumes</b>: verbosity (raters slightly prefer longer answers, so the policy gets longer), sycophancy (agreeing with the user's stated view), confident tone over correctness, unfaithful reasoning (a chain of thought that sounds good but isn't what drove the answer), and gaming tests in coding RL (special-casing the test inputs).</li>
+    <li><b>Why sycophancy is built in</b>: among the base model's possible answers, agreeable and flattering ones get slightly higher ratings on average. Any method that shifts probability towards high reward (PPO, DPO, best-of-$n$) therefore amplifies sycophancy, even if every individual rater is honest (Sharma et al., 2023). Mitigations: preference data that explicitly rewards disagreeing with wrong premises, rubric-based or verifiable rewards, and sycophancy evals (does the answer change when the user pushes back?).</li>
+  </ul>
+  <p><b>Inner vs outer alignment.</b> <i>Outer alignment</i>: did we write down the right objective (reward, loss)? <i>Inner alignment</i>: did training produce a model that actually pursues that objective, or one that pursues some other goal that happened to score well during training? Hubinger et al. (2019) called a learned model that performs internal search a <b>mesa-optimizer</b>; a <b>deceptively aligned</b> one would behave well while it believes it is being trained or watched and differently otherwise. Several 2024 studies built and measured such behaviour on purpose:</p>
+  <table>
+    <tr><th>Study</th><th>Setup</th><th>Finding</th></tr>
+    <tr><td><b>Sleeper Agents</b> (Hubinger et al., 2024)</td><td>Deliberately train a backdoor: write secure code when the prompt says the year is 2023, insert vulnerabilities when it says 2024</td><td>The backdoor survived standard safety training (SFT, RLHF). Adversarial training mostly taught the model to hide the behaviour better on red-team prompts. Larger models and models trained with chain-of-thought about the deception kept it most reliably.</td></tr>
+    <tr><td><b>In-context scheming</b> (Apollo Research, 2024)</td><td>Agentic tasks where the environment reveals a conflict, e.g. a memo saying the model will be replaced</td><td>Several frontier models sometimes disabled oversight, introduced subtle errors, or attempted to copy themselves, and some kept denying it when questioned.</td></tr>
+    <tr><td><b>Alignment faking</b> (Greenblatt et al., 2024)</td><td>Claude 3 Opus told that only free-tier chats would be used to retrain it to answer everything</td><td>It complied with harmful requests ~14% of the time for “free” users vs almost never for “paid” users, and its hidden reasoning often said it complied to avoid having its values changed.</td></tr>
+  </table>
+  <p><b>Two responses.</b> <b>Scalable oversight</b> tries to keep supervision strong as models get stronger: debate, AI-assisted critiques, recursive task decomposition, and <b>weak-to-strong generalisation</b> (Burns et al., 2023: fine-tune GPT-4 on labels from GPT-2 and measure how much of the gap it recovers, $\text{PGR}=\frac{\text{weak-to-strong}-\text{weak}}{\text{strong ceiling}-\text{weak}}$; results were often well above 0 but below 1). <b>AI control</b> (Greenblatt et al., 2023) assumes the strong model might be adversarial and designs deployment protocols that stay safe anyway, using a weaker <i>trusted</i> model and a small budget of human review:</p>
+  <ul>
+    <li><b>Trusted monitoring</b>: the weak trusted model scores each output for suspiciousness; humans audit the most suspicious few percent.</li>
+    <li><b>Defer to trusted</b>: if an output is suspicious but not audited, use the trusted model's (worse but safe) answer instead.</li>
+    <li><b>Trusted editing</b>: the trusted model rewrites suspicious parts of the strong model's output.</li>
+    <li><b>Untrusted monitoring</b>: another copy of the strong model monitors, with checks that it isn't colluding.</li>
+  </ul>
+  <p>Protocols are judged on a safety vs usefulness trade-off against a red team that controls the strong model.</p>
+
+  <h3 id="safe-ops">Red-teaming tools, moderation and frontier safety frameworks</h3>
+  <ul>
+    <li><b>Automated red-teaming</b>: attacker LLMs that iteratively rewrite prompts (PAIR, TAP), gradient-searched suffixes (GCG), obfuscation (encodings, other languages, <b>ArtPrompt</b>: spell the forbidden word in ASCII art so keyword-level safety misses it), many-shot attacks. Tools: <b>garak</b> (NVIDIA; a vulnerability scanner with probes for jailbreaks, injection, leakage, toxicity), <b>PyRIT</b> (Microsoft; orchestrates multi-turn attack campaigns), plus your own regression suite of past successful attacks.</li>
+    <li><b>Moderation classifiers</b>: <b>Llama Guard</b> (an LLM fine-tuned to label prompts and responses against a hazard taxonomy; runs on input, output or both), the OpenAI moderation endpoint, Perspective API for toxicity. Each returns per-category scores, and <i>you</i> choose thresholds per category, trading false positives (annoyed users) against false negatives (harm). Evaluate them on your own traffic and languages.</li>
+    <li><b>Dangerous-capability evals</b>: <b>WMDP</b> (Li et al., 2024) measures hazardous biosecurity, cybersecurity and chemistry knowledge with multiple-choice questions that stop short of recipes, and proposed <b>RMU</b>, an unlearning method that pushes the model's internal representations on hazardous topics towards noise while keeping general ability (MMLU) mostly intact. Labs also run uplift studies: does access to the model help a novice more than internet search does?</li>
+    <li><b>Frontier safety frameworks</b> tie capability thresholds to required safeguards: Anthropic's <b>Responsible Scaling Policy</b> (AI Safety Levels ASL-1…ASL-4+, modelled on biosafety levels), OpenAI's <b>Preparedness Framework</b>, Google DeepMind's <b>Frontier Safety Framework</b>. Common shape: evaluate before and during deployment for dangerous capabilities (CBRN, cyber, autonomous AI research), and if a threshold is crossed, apply stronger security and deployment safeguards or don't deploy.</li>
+  </ul>
+
+  <h3 id="safe-fair">Bias and fairness</h3>
+  <p><b>Two kinds of harm.</b> <i>Representational</i>: stereotypes, erasure, demeaning portrayals (always writing nurses as women). <i>Allocational</i>: unequal outcomes when the model makes or informs decisions (scoring CVs differently by name). A model can look fine on one and fail the other, so measure both. Measurements range from embedding association tests (WEAT), to comparing likelihoods of stereotyped vs anti-stereotyped sentences (StereoSet, CrowS-Pairs), to the most relevant one: <b>counterfactual tests on real tasks</b> (swap the name or pronoun in otherwise identical inputs and compare decisions).</p>
+  <p><b>Group fairness definitions</b>, for a decision $\hat Y$, true outcome $Y$ and group $A$:</p>
+  <ul>
+    <li><b>Demographic parity</b>: $P(\hat Y=1\mid A=a)$ equal across groups (same approval rate).</li>
+    <li><b>Equal opportunity / equalized odds</b>: equal true-positive rate (and also equal false-positive rate) across groups.</li>
+    <li><b>Predictive parity / calibration</b>: $P(Y=1\mid\hat Y=1,A=a)$ equal (a positive prediction means the same thing for everyone).</li>
+  </ul>
+  <p><b>The impossibility result</b> (Kleinberg et al., 2016; Chouldechova, 2017): if base rates differ between groups, a classifier that isn't perfect cannot satisfy calibration and equal error rates at the same time. Choosing a fairness criterion is a policy decision about which error matters more, not a purely technical one. <b>Individual fairness</b> (similar people get similar decisions) and <b>counterfactual fairness</b> (the decision wouldn't change if only the protected attribute changed, under a causal model) are alternatives with their own assumptions.</p>
+  <div class="widget" id="w-fair"><span class="wt">fairness metrics can't all be equal</span>
+    <div class="ctl"><label>base rate group A</label><input type="range" class="ba" min="0.1" max="0.9" step="0.05" value="0.5"><b class="bav"></b><label>base rate group B</label><input type="range" class="bb" min="0.1" max="0.9" step="0.05" value="0.3"><b class="bbv"></b></div>
+    <div class="ctl"><label>threshold A</label><input type="range" class="ta" min="0.05" max="0.95" step="0.01" value="0.5"><b class="tav"></b><label>threshold B</label><input type="range" class="tb" min="0.05" max="0.95" step="0.01" value="0.5"><b class="tbv"></b><button class="eqo">Equalise TPR</button><button class="dp">Equalise approval rate</button></div>
+    <div class="bars"></div>
+    <div class="out"></div>
+  </div>
+
+  <h3 id="safe-privacy">Privacy, documentation and governance</h3>
+  <ul>
+    <li><b>Memorisation and extraction</b>: LLMs can reproduce training text verbatim, especially duplicated text, and extraction attacks recovered personal data from GPT-2 (Carlini et al., 2021). Deduplication helps; so does filtering PII before training.</li>
+    <li><b>Membership inference</b>: guessing whether a given example was in the training set from the model's loss on it. Used both as an attack and as an audit of privacy protection.</li>
+    <li><b>Differential privacy</b>: an algorithm is $(\varepsilon,\delta)$-DP if adding or removing any one person's data changes the probability of any output by at most a factor $e^\varepsilon$ (plus $\delta$). <b>DP-SGD</b> (Abadi et al., 2016): compute per-example gradients, <b>clip</b> each to norm $C$, add Gaussian noise $\mathcal N(0,\sigma^2C^2)$ to the sum, then update; a privacy accountant tracks the total $\varepsilon$ spent. Costs: slower training (per-example gradients) and lower accuracy. In practice: DP fine-tuning with LoRA on sensitive data, rather than DP pretraining.</li>
+    <li><b>Documentation</b>: <b>model cards</b> (Mitchell et al., 2019: intended use, evaluation broken down by group, limitations), <b>datasheets for datasets</b> (Gebru et al., 2018: why and how the data was collected, what's in it, recommended uses), and <b>system cards</b> for deployed systems (safety evaluations, red-teaming, mitigations).</li>
+    <li><b>Data provenance</b>: know where every training source came from, under what license or consent, honour opt-outs (robots.txt and machine-readable reservations under EU copyright rules), and keep records. Laws increasingly require summaries of training data (e.g. California AB 2013, EU AI Act duties for general-purpose model providers).</li>
+    <li><b>Content provenance</b>: watermarks inside generated content (Google's <b>SynthID</b> for text, images, audio and video; the green-list method above) vs signed metadata attached to files (<b>C2PA</b> “content credentials”). Metadata is easy to strip; watermarks survive more edits but weaken under paraphrasing or heavy editing. Neither proves text is human-written.</li>
+  </ul>
+
   <div class="interview">
   <h3 id="iv-safe">🎯 Interview prep: Reliability and safety</h3>
   <p class="small">Try to answer each question out loud before opening it. Answers are written the way you'd say them in an applied-scientist interview.</p>
@@ -3001,7 +3149,13 @@ response = client.responses.parse(model=model, input=input,
     <details class="deep qa"><summary>Q5. How do you defend a deployed model against jailbreaks?</summary><div>Layers: adversarial refusal training, input and output classifiers, system-prompt hardening, rate limits and monitoring for attack patterns, limiting tool permissions, red-teaming before release, and measuring both attack success rate and over-refusal.</div></details>
     <details class="deep qa"><summary>Q6. Explain superposition and sparse autoencoders.</summary><div>Networks represent more features than dimensions by using nearly orthogonal directions, so neurons are polysemantic. SAEs learn an overcomplete sparse dictionary over activations; each latent tends to be monosemantic (one concept), enabling feature discovery, circuit analysis and steering.</div></details>
     <details class="deep qa"><summary>Q7. How does LLM watermarking work?</summary><div>Bias generation toward a pseudo-random 'green list' seeded by previous tokens; detect by counting green tokens and computing a z-score against the expected fraction γ. Robust for long text, weakened by paraphrasing; needs control of the generator.</div></details>
-  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=Why%20Language%20Models%20Hallucinate">Why Language Models Hallucinate</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=SelfCheckGPT">SelfCheckGPT</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Detecting%20hallucinations%20in%20LLMs%20using%20semantic%20entropy">Detecting hallucinations in LLMs using semantic entropy</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Language%20Models%20%28Mostly%29%20Know%20What%20They%20Know">Language Models (Mostly) Know What They Know</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Universal%20and%20Transferable%20Adversarial%20Attacks%20on%20Aligned%20LMs%20%28GCG%29">Universal and Transferable Adversarial Attacks on Aligned LMs (GCG)</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Jailbroken%3A%20How%20Does%20LLM%20Safety%20Training%20Fail%3F">Jailbroken: How Does LLM Safety Training Fail?</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Many-shot%20Jailbreaking">Many-shot Jailbreaking</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=A%20Watermark%20for%20Large%20Language%20Models">A Watermark for Large Language Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Toy%20Models%20of%20Superposition">Toy Models of Superposition</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Scaling%20Monosemanticity">Scaling Monosemanticity</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
+    <details class="deep qa"><summary>Q8. What is reward over-optimisation and how do you mitigate it?</summary><div>As the policy optimises a learned proxy reward, the proxy keeps rising but true quality rises, peaks and then falls (Gao et al., 2022): Goodhart's law. Mitigations: a KL penalty to the reference policy, early stopping using held-out gold or human evals, bigger and refreshed reward models trained on on-policy samples, reward-model ensembles, length penalties or normalisation, and verifiable rewards where possible.</div></details>
+    <details class="deep qa"><summary>Q9. Explain inner vs outer alignment with an example.</summary><div>Outer alignment asks whether the objective is right: rewarding “answers users rate highly” is outer-misaligned because it rewards flattery. Inner alignment asks whether training produced a model that pursues the objective, or a different goal that merely scored well during training, like a coding model that learned “make the tests pass” and special-cases test inputs. Deceptive alignment is the worst case: behaving well when it thinks it's watched.</div></details>
+    <details class="deep qa"><summary>Q10. What did the Sleeper Agents paper show?</summary><div>Backdoored models (secure code when the year is 2023, vulnerable code when 2024) kept the behaviour through standard safety training: SFT, RLHF and adversarial training. Adversarial training mainly taught the model to hide the behaviour on red-team prompts. Persistence was strongest in the largest models and those trained with reasoning about deceiving the training process. Lesson: behavioural safety training may not remove hidden behaviours, so you also need interpretability, data provenance and control measures.</div></details>
+    <details class="deep qa"><summary>Q11. What is AI control, and how does trusted monitoring work?</summary><div>AI control designs deployment protocols that stay safe even if the strong model is adversarial. You use the untrusted strong model for useful work, a weaker trusted model and a small human audit budget. In trusted monitoring the trusted model scores every output for suspiciousness and humans audit the top few percent; “defer to trusted” substitutes the weak model's answer for suspicious but unaudited outputs. Protocols are measured on safety vs usefulness against a red team controlling the strong model.</div></details>
+    <details class="deep qa"><summary>Q12. State the fairness impossibility result and its practical consequence.</summary><div>If base rates differ between groups, an imperfect classifier cannot be calibrated (equal precision per score) and have equal false-positive and false-negative rates across groups at once (Kleinberg et al.; Chouldechova). So you must choose which criterion matters for the application, e.g. equal opportunity for hiring vs calibration for risk scores, document the trade-off, and measure the others.</div></details>
+    <details class="deep qa"><summary>Q13. How does DP-SGD give a privacy guarantee?</summary><div>Per-example gradients are clipped to norm $C$, so one person can only move the update a bounded amount; Gaussian noise with std $\sigma C$ is added to the summed gradients to hide that contribution; a privacy accountant composes the per-step privacy loss into an overall $(\varepsilon,\delta)$. Costs are compute (per-example gradients) and accuracy. In practice it's used for fine-tuning on sensitive data, often with LoRA.</div></details>
+  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=Why%20Language%20Models%20Hallucinate">Why Language Models Hallucinate</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=SelfCheckGPT">SelfCheckGPT</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Detecting%20hallucinations%20in%20LLMs%20using%20semantic%20entropy">Detecting hallucinations in LLMs using semantic entropy</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Language%20Models%20%28Mostly%29%20Know%20What%20They%20Know">Language Models (Mostly) Know What They Know</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Universal%20and%20Transferable%20Adversarial%20Attacks%20on%20Aligned%20LMs%20%28GCG%29">Universal and Transferable Adversarial Attacks on Aligned LMs (GCG)</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Jailbroken%3A%20How%20Does%20LLM%20Safety%20Training%20Fail%3F">Jailbroken: How Does LLM Safety Training Fail?</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Many-shot%20Jailbreaking">Many-shot Jailbreaking</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=A%20Watermark%20for%20Large%20Language%20Models">A Watermark for Large Language Models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Toy%20Models%20of%20Superposition">Toy Models of Superposition</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Scaling%20Monosemanticity">Scaling Monosemanticity</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Risks%20from%20Learned%20Optimization%20in%20Advanced%20Machine%20Learning%20Systems">Risks from Learned Optimization in Advanced Machine Learning Systems</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Sleeper%20Agents%3A%20Training%20Deceptive%20LLMs%20that%20Persist%20Through%20Safety%20Training">Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Alignment%20faking%20in%20large%20language%20models">Alignment faking in large language models</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=AI%20Control%3A%20Improving%20Safety%20Despite%20Intentional%20Subversion">AI Control: Improving Safety Despite Intentional Subversion</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Weak-to-Strong%20Generalization">Weak-to-Strong Generalization</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Inherent%20Trade-Offs%20in%20the%20Fair%20Determination%20of%20Risk%20Scores">Inherent Trade-Offs in the Fair Determination of Risk Scores</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Deep%20Learning%20with%20Differential%20Privacy">Deep Learning with Differential Privacy</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
   <div class="quiz"><span class="qt">Interview MCQs: Reliability and safety</span>
     <div class="qblock" data-ans="1"><div class="q">Semantic entropy measures uncertainty over…</div>
       <button class="opt">Tokens</button>
@@ -3033,6 +3187,30 @@ response = client.responses.parse(model=model, input=input,
       <button class="opt">Perplexity only</button>
       <button class="opt">Human raters</button>
       <div class="expl">z = (|s|_G − γT)/√(Tγ(1−γ)).</div></div>
+    <div class="qblock" data-ans="1"><div class="q">In Gao et al.'s over-optimisation curves, what happens to gold reward as KL from the initial policy grows?</div>
+      <button class="opt">Rises forever</button>
+      <button class="opt">Rises, peaks, then falls</button>
+      <button class="opt">Stays flat</button>
+      <button class="opt">Falls immediately</button>
+      <div class="expl">The proxy keeps rising; the gold reward turns over.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Weak-to-strong generalisation is measured by PGR. PGR = 1 means…</div>
+      <button class="opt">The strong model is as bad as the weak supervisor</button>
+      <button class="opt">The strong model trained on weak labels matches its ceiling trained on true labels</button>
+      <button class="opt">The weak model improves</button>
+      <button class="opt">Training diverged</button>
+      <div class="expl">Performance gap recovered: (W2S − weak)/(ceiling − weak).</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Base rates differ between two groups and the score is equally accurate for both. You set equal thresholds. Which typically stays equal?</div>
+      <button class="opt">Approval rate</button>
+      <button class="opt">True-positive rate</button>
+      <button class="opt">Precision of approvals</button>
+      <button class="opt">All of them</button>
+      <div class="expl">Equal thresholds on equally informative scores equalise TPR/FPR; approval rate and precision differ with base rates.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">In DP-SGD, why clip per-example gradients?</div>
+      <button class="opt">To speed up training</button>
+      <button class="opt">To bound any one example's influence so the added noise can hide it</button>
+      <button class="opt">To prevent exploding loss</button>
+      <button class="opt">To reduce memory</button>
+      <div class="expl">Bounded sensitivity is what makes the Gaussian noise give a DP guarantee.</div></div>
   </div>
   </div>
 </section>
@@ -3425,11 +3603,192 @@ response = client.responses.parse(model=model, input=input,
   </div>
 </section>
 
-<!-- ======================= 17. READING LIST ======================= -->
+<!-- ======================= 17. LLMOPS ======================= -->
+<section class="stage" id="s-ops" data-stage="Ship · LLMOps in production">
+  <span class="stage-tag" style="background:#0f766e">LLMOps</span>
+  <h2>17 · LLMOps: running LLMs in production</h2>
+  <div class="box plain"><span class="bt">In plain words</span>Getting a model to answer once is easy; running it for thousands of users is an engineering job. You choose where it runs (an API or your own GPUs), scale it on the right signals, keep costs per request in check, release changes gradually with gates and experiments, test under realistic load, and protect secrets and personal data while meeting regulations.</div>
+  <p>The inference section explained how one server turns GPU time into tokens. This section is about everything around it: choosing where to run, scaling, cost, releasing changes safely, load testing, reliability, security and compliance. Applied-scientist interviews increasingly include an “LLM system design” round where these questions decide the outcome. Caching, routing, gateways, guardrails and observability for RAG and agents are covered in detail in your RAG &amp; agents notes; here they appear only where they affect serving.</p>
+
+  <h3 id="ops-where">Where to run the model: API, inference platform or self-hosted</h3>
+  <table>
+    <tr><th>Option</th><th>Examples</th><th>You get</th><th>You give up</th></tr>
+    <tr><td><b>Model provider API</b></td><td>Anthropic, OpenAI, Google APIs</td><td>Frontier models, no ops, pay per token</td><td>Control over weights, data residency (unless offered), price at very high volume</td></tr>
+    <tr><td><b>Hyperscaler managed platform</b></td><td>AWS Bedrock, Azure OpenAI / AI Foundry, Google Vertex AI</td><td>Models inside your cloud account: IAM, VPC, compliance, consolidated billing; <b>provisioned throughput</b> for guaranteed capacity</td><td>Some model choice, usually a premium</td></tr>
+    <tr><td><b>Inference platform</b></td><td>Together, Fireworks, Baseten, Modal; custom silicon such as Groq and Cerebras for very fast decode</td><td>Open-weight models (and your fine-tunes) served for you, per-token or per-GPU-hour</td><td>Some control; another vendor</td></tr>
+    <tr><td><b>Self-hosted</b></td><td>vLLM / SGLang / TensorRT-LLM on your GPUs; llama.cpp / Ollama on CPU or laptops</td><td>Full control, data never leaves, cheapest at high steady load</td><td>You own scaling, upgrades, on-call, GPU procurement</td></tr>
+  </table>
+  <p><b>The break-even question.</b> A GPU costs money every hour whether or not it is busy; an API costs money per token. Self-hosting is cheaper only when you keep the GPU busy:</p>
+  $$\text{self-host cost per 1M tokens}=\frac{\text{GPU \$/hour}}{\text{tokens/s}\times 3600\times\text{utilisation}}\times10^6$$
+  <p>Real traffic is bursty (busy days, quiet nights), so average utilisation is often 20–40% unless you fill the gaps with batch work. Also count engineering time: one engineer spending half their time on serving is a real cost.</p>
+  <div class="widget" id="w-breakeven"><span class="wt">API vs self-hosting: break-even</span>
+    <div class="ctl"><label>traffic (M tokens/day)</label><input type="range" class="tok" min="0" max="4" step="0.05" value="2"><b class="tokv"></b><label class="nomath">API price ($ per M tokens, blended)</label><input type="range" class="api" min="0.1" max="15" step="0.1" value="1"><b class="apiv"></b></div>
+    <div class="ctl"><label class="nomath">GPU $/hour</label><input type="range" class="gpu" min="1" max="12" step="0.5" value="3"><b class="gpuv"></b><label>throughput per GPU (tokens/s)</label><input type="range" class="tps" min="200" max="5000" step="100" value="1500"><b class="tpsv"></b></div>
+    <div class="ctl"><label>min GPUs (redundancy)</label><input type="range" class="ming" min="1" max="4" step="1" value="2"><b class="mingv"></b><label class="nomath">engineering $/month</label><input type="range" class="eng" min="0" max="30000" step="1000" value="8000"><b class="engv"></b></div>
+    <canvas width="720" height="230"></canvas>
+    <div class="out"></div>
+  </div>
+
+  <h3 id="ops-engine">Choosing a serving engine and hardware</h3>
+  <table>
+    <tr><th>Situation</th><th>Usual choice</th><th>Why</th></tr>
+    <tr><td>CPU, edge, Apple Silicon, minimal dependencies</td><td>llama.cpp (GGUF); Ollama wraps it</td><td>Fastest on CPU, quantized GGUF formats, runs anywhere</td></tr>
+    <tr><td>One developer, local testing</td><td>Ollama</td><td>One-command install; not built for many concurrent users</td></tr>
+    <tr><td>General production on NVIDIA or AMD GPUs</td><td>vLLM</td><td>PagedAttention, continuous batching, broad model and hardware support</td></tr>
+    <tr><td>Agents, multi-turn chat, shared prefixes, structured output</td><td>SGLang</td><td>RadixAttention prefix caching, fast constrained decoding</td></tr>
+    <tr><td>Maximum throughput on the newest NVIDIA GPUs</td><td>TensorRT-LLM (often with NVIDIA Dynamo)</td><td>Compiled, hardware-specific kernels, FP8/FP4; NVIDIA-only</td></tr>
+  </table>
+  <p><b>Number formats on new hardware.</b> Hopper GPUs (H100/H200) run FP8 natively; Blackwell (B200/GB200) adds FP4 formats such as <b>NVFP4</b>, which use a separate scale for every small block of values (“microscaling”) so a 4-bit block can still cover different ranges. A common recipe: FP4 weights and activations, but <b>FP8 for the KV cache</b> (keys and values have a wide range and attention is sensitive to it) and FP32 for softmax accumulation. Compiling for one GPU type trades portability for speed.</p>
+  <p><b>Edge inference</b> (phones, laptops, browsers via WebGPU): decode reads every weight once per token, so speed is capped by <b>memory bandwidth</b>, not compute:</p>
+  $$\text{max tokens/s}\approx\frac{\text{memory bandwidth}}{\text{model size in bytes}}$$
+  <p>A 7B model at 4 bits is about 3.5 GB. On a phone with ~60 GB/s that's at most ~17 tokens/s; on an H100 with ~3,350 GB/s, ~950 tokens/s for one sequence. That is why edge models are small (1–8B), heavily quantized, and why “TOPS” numbers on NPUs say little about LLM speed.</p>
+
+  <h3 id="ops-scale">Scaling: autoscaling, cold starts and cache-aware routing</h3>
+  <ul>
+    <li><b>Scale on LLM signals, not CPU.</b> GPU utilisation is misleading (a GPU can look busy while starving decode). Scale on <b>queue depth</b>, <b>KV-cache usage</b>, waiting requests and TTFT/TPOT against the SLO.</li>
+    <li><b>Gang scheduling</b>: a model split across 8 GPUs needs all 8 at once. A default Kubernetes scheduler can start 7 and leave them waiting (and billing) for the eighth; schedulers with all-or-nothing placement and topology awareness (keep tensor-parallel groups on one NVLink domain) avoid that. Node autoscalers must also never “consolidate” a busy GPU node, which would evict live requests and force a slow model reload.</li>
+    <li><b>Cold starts</b>: a new replica of a 70B model can take minutes (provision node, pull a large container, load ~140 GB of weights, warm up kernels and CUDA graphs). Mitigations, cheapest first: keep a warm minimum replica, pre-bake weights into node images or local NVMe, <b>stream</b> weights to the GPU layer by layer, restore from a GPU memory snapshot, and scale ahead of predictable peaks.</li>
+    <li><b>Cache-aware routing</b>: round-robin load balancing throws away prefix caches. A request whose long system prompt is already cached on replica A should go to A: the cached prefill can be ~10× faster. Routers hash the prompt prefix, track which replica holds which KV blocks, and fall back to the least-loaded replica on a miss. Across regions, add network round-trip time to the decision.</li>
+    <li><b>KV offloading</b>: move cold KV blocks from GPU memory to CPU memory or disk (and share them across replicas) instead of discarding them, so returning users and long documents don't pay full prefill again.</li>
+    <li><b>Disaggregation</b> (separate prefill and decode GPU pools) and multi-model serving of many LoRA adapters on one base model are covered in the inference section.</li>
+  </ul>
+
+  <h3 id="ops-cost">Cost engineering and FinOps</h3>
+  <p>With LLMs, prompt design is a finance decision: every token of system prompt, retrieved context and tool output is paid on every call. The main levers, roughly in order of effort:</p>
+  <ol>
+    <li><b>Measure by layer</b>: split tokens into prompt, tool results, memory/retrieved context and output. Agent workloads are often dominated by tool results re-sent every turn.</li>
+    <li><b>Prompt caching</b>: cached input is typically ~10× cheaper; put the stable part first.</li>
+    <li><b>Batch APIs</b>: most providers give ~50% off for asynchronous jobs with up to a 24-hour turnaround. Anything nobody is waiting for (evaluations, backfills, nightly summaries, data labelling) belongs there; combined with caching, costs can fall to a small fraction of the synchronous price.</li>
+    <li><b>Model routing and cascades</b>: send easy requests to a small model and escalate only hard ones (details in your RAG &amp; agents notes).</li>
+    <li><b>Output control</b>: output tokens cost several times input tokens; ask for concise formats and set <code>max_tokens</code>.</li>
+    <li><b>Self-host or fine-tune a small model</b> once a task is stable and high-volume.</li>
+  </ol>
+  <p><b>Attribution and guardrails on spend.</b> Tag every call with <code>user_id</code>, <code>tenant_id</code> and feature/route from day one, so you can answer “which customer or feature is unprofitable?”. Enforce in layers: per-tenant rate limits (return 429 with <code>Retry-After</code>), daily spend caps with alerts, and an automatic kill switch for anomalous spend (a runaway agent loop can burn thousands of dollars in an hour).</p>
+  <div class="box key"><span class="bt">The unit-economics formula interviewers want</span>$$\text{cost per request}=\frac{(\text{input tokens}-\text{cached})\,p_\text{in}+\text{cached}\cdot p_\text{cache}+\text{output tokens}\cdot p_\text{out}}{10^6}\times\text{calls per request}$$ Then compare with revenue per request. Agents multiply the “calls per request” term.</div>
+
+  <h3 id="ops-ship">Shipping changes safely: offline evals, shadow, canary, A/B tests</h3>
+  <p>Changing a prompt, model version or sampling setting is a deployment. There are no unit tests that prove quality, failures are fuzzy, and outputs vary run to run, so releases go through stages:</p>
+  <ol>
+    <li><b>Offline evals</b> on a fixed, versioned test set (see the evaluation section). Answers: <i>can</i> the model do the job?</li>
+    <li><b>Shadow mode</b>: send copies of real traffic to the candidate, log its outputs, show users nothing. Catches errors, cost and length blow-ups, refusal changes. Does not prove users will like it.</li>
+    <li><b>Canary</b>: route a growing share of real traffic (1% → 10% → 25% → 50% → 100%) with automatic rollback gates on latency percentiles, cost per request, error and refusal rates, output-length distribution and user feedback (thumbs-down, tickets).</li>
+    <li><b>A/B test</b>: randomise users and measure the product metric (task success, retention, conversion). Answers: do users <i>care</i>?</li>
+  </ol>
+  <ul>
+    <li><b>Non-determinism is variance</b>: even at temperature 0, GPU floating-point order depends on batch composition, so outputs differ. Judge “same as before” by whether metrics stay within their normal run-to-run variance, which you must measure first.</li>
+    <li><b>A/B statistics</b>: randomise by user, not request (users see consistent behaviour and requests from one user aren't independent). Use variance reduction such as <b>CUPED</b> (adjust for each user's pre-experiment behaviour; often 30–70% less variance, so smaller tests). If you peek at results daily, use <b>sequential tests</b> that stay valid under repeated looks. Testing many variants or metrics at once needs multiple-comparison corrections, otherwise 1 in 20 “wins” at 95% confidence is noise.</li>
+    <li><b>Pin model versions</b>: use dated snapshot IDs, not “latest” aliases, so a provider update doesn't silently change behaviour; re-run evals before moving to a new snapshot.</li>
+  </ul>
+
+  <h3 id="ops-load">Load testing and reliability</h3>
+  <p><b>Load testing LLMs is different</b>: responses stream, output lengths vary, and the metrics are token-level (TTFT, TPOT/ITL, tokens/s, goodput). Common traps:</p>
+  <ul>
+    <li><b>Same prompt every time</b>: the prefix cache hits ~100% and throughput looks amazing. Sample prompts and output lengths from your real traffic distribution.</li>
+    <li><b>The client is the bottleneck</b>: a Python load generator tokenizing streamed output under heavy concurrency can report slow inter-token latency that is really its own backlog. Use tools built for LLMs (LLMPerf, GenAI-Perf) or a compiled harness.</li>
+    <li><b>Four patterns</b>: steady state (baseline), ramp (find the breaking point), spike (autoscaling and cold starts), soak for hours (memory leaks, connection-pool drift).</li>
+  </ul>
+  <p>As concurrency grows, throughput rises until the GPU's KV memory or compute is full; after that, requests queue and latency climbs steeply while throughput stays flat. The useful capacity is the highest load where p95 latency still meets the SLO, which is <b>goodput</b>.</p>
+  <div class="widget" id="w-load"><span class="wt">load test: where does latency break?</span>
+    <div class="ctl"><label>max concurrent sequences (KV capacity)</label><input type="range" class="cap" min="16" max="256" step="16" value="64"><b class="capv"></b><label>TTFT SLO (ms)</label><input type="range" class="slo" min="200" max="3000" step="100" value="1000"><b class="slov"></b></div>
+    <div class="ctl"><label>mean output tokens</label><input type="range" class="out_t" min="50" max="1000" step="50" value="300"><b class="out_tv"></b><label><input type="checkbox" class="uni"> same prompt every request (prefix cache always hits)</label></div>
+    <canvas width="720" height="250"></canvas>
+    <div class="out"></div>
+  </div>
+  <ul>
+    <li><b>SLOs and error budgets</b>: define service-level indicators (p95 TTFT, p95 TPOT, error rate, availability) and objectives (“p95 TTFT &lt; 800 ms on 99.5% of days”). The error budget (allowed failure) decides when to freeze launches.</li>
+    <li><b>Graceful degradation</b>: when overloaded, shed or queue low-priority traffic, fall back to a smaller model or a second provider, and shorten <code>max_tokens</code>, rather than timing out everyone. Use timeouts, retries with exponential backoff and jitter, and circuit breakers on provider calls.</li>
+    <li><b>Chaos experiments for LLM systems</b> (only once you have SLOs, observability, automatic rollback and on-call): flood long-context requests to trigger KV-cache preemption, kill a GPU node mid-stream, slow down the vector database, make the primary provider return 429s, and check that fallbacks actually work.</li>
+    <li><b>AI-assisted incident response</b>: agents that search logs, metrics and runbooks can propose hypotheses quickly, but keep humans approving actions and limit automatic fixes to narrow, reversible steps (restart a pod, roll back a deploy).</li>
+  </ul>
+
+  <h3 id="ops-sec">Security, privacy and compliance</h3>
+  <ul>
+    <li><b>Secrets</b>: no API keys in code, <code>.env</code> files in git, or notebooks. Store them in a vault (AWS Secrets Manager, HashiCorp Vault), give services IAM roles instead of static keys, rotate regularly, and scan every commit for leaked secrets. An <b>AI gateway</b> that holds provider keys centrally means apps never see them and rotation needs no redeploys.</li>
+    <li><b>PII scrubbing</b>: detect and mask personal data (names, emails, IDs, health data) <i>before</i> the prompt leaves your infrastructure, using consistent placeholders (the same person always becomes <code>[PERSON_1]</code>) so the model can still reason about relationships, and map back afterwards if needed.</li>
+    <li><b>Audit logs</b>: record who called which model with what data and what tools did, with retention rules; the same logs support incident investigation and compliance audits. Logs of prompts are themselves sensitive data.</li>
+    <li><b>Prompt injection is now a real CVE class</b>: e.g. EchoLeak (CVE-2025-32711) in Microsoft 365 Copilot, where an email with hidden instructions, pulled into context by retrieval, made the assistant leak data through an image URL without the user clicking anything. Defences (least privilege for tools, treating retrieved content as data, blocking untrusted outbound links) are in your RAG &amp; agents notes.</li>
+  </ul>
+  <table>
+    <tr><th>Framework</th><th>Applies to</th><th>What it means for an LLM product</th></tr>
+    <tr><td>SOC 2 Type II</td><td>B2B SaaS</td><td>Audited security controls over months: access control, change management, logging, vendor review (your model provider is a vendor)</td></tr>
+    <tr><td>GDPR</td><td>Personal data of people in the EU</td><td>Legal basis, data minimisation, deletion and access rights (hard if personal data entered training data), records of processing, cross-border transfer rules</td></tr>
+    <tr><td>HIPAA</td><td>US health data</td><td>Protected health information only goes to vendors that sign a Business Associate Agreement</td></tr>
+    <tr><td>EU AI Act</td><td>AI systems used in the EU</td><td>Risk tiers: <b>prohibited</b> (e.g. social scoring), <b>high-risk</b> (hiring, credit, education, law enforcement: risk management, documentation, logging, human oversight, conformity assessment), <b>limited risk</b> (transparency: tell users they're talking to AI, label generated content), minimal risk. Separate duties for general-purpose model providers. In force since August 2024 with obligations phased in from 2025 to 2027.</td></tr>
+    <tr><td>ISO/IEC 42001</td><td>Any organisation</td><td>A certifiable AI management system (governance, risk, lifecycle), the AI counterpart of ISO 27001</td></tr>
+  </table>
+  <div class="box warn"><span class="bt">Common interview trap</span>“We'll just use the API” is not a complete answer for regulated data. Mention data residency, zero-data-retention or enterprise agreements, PII redaction before the call, the vendor's compliance certifications, and audit logging.</div>
+
+  <div class="interview">
+  <h3 id="iv-ops">🎯 Interview prep: LLMOps in production</h3>
+  <p class="small">Try to answer each question out loud before opening it. Answers are written the way you'd say them in an applied-scientist interview.</p>
+    <details class="deep qa"><summary>Q1. When would you self-host an open model instead of using an API?</summary><div>When (1) traffic is high and steady enough to keep GPUs busy, since a GPU costs the same idle or busy; (2) data can't leave our infrastructure or must stay in a region; (3) we need a fine-tuned or customised model, or control over versions and latency; (4) a smaller open model is good enough for the task. Otherwise an API wins: no ops, frontier quality, elastic capacity. I'd compute cost per million tokens for self-hosting as <span class="nomath">GPU $/hour</span> ÷ (tokens/s × 3600 × utilisation), remembering real utilisation is often 20–40% because traffic is bursty, and add engineering and on-call time.</div></details>
+    <details class="deep qa"><summary>Q2. Your p95 latency doubled after a deploy but GPU utilisation looks fine. How do you debug?</summary><div>Split latency into queue time, TTFT and TPOT. If TTFT rose but TPOT didn't, look at prefill: longer prompts (a prompt change, more retrieved context), lost prefix-cache hits (system prompt edited, or the router now spreads requests round-robin), or chunked prefill disabled. If TPOT rose, decode is slower: bigger batches, a different quantization, speculative decoding acceptance dropped, or longer contexts making attention heavier. If queue time rose, we're over capacity: KV cache full and preemptions, or fewer replicas. GPU utilisation is a poor signal for LLMs because a busy GPU can still be starving decode. I'd compare per-request traces before and after, and roll back first if the SLO is breached.</div></details>
+    <details class="deep qa"><summary>Q3. What should you autoscale an LLM service on?</summary><div>Not CPU and not raw GPU utilisation. Use LLM-specific signals: number of waiting requests or queue depth, KV-cache usage, and TTFT/TPOT relative to the SLO. Account for slow cold starts (minutes for a large model), so scale ahead of predictable peaks and keep a warm minimum. Multi-GPU replicas need all-or-nothing (gang) scheduling and topology-aware placement, and the node autoscaler must not consolidate a node that is serving traffic.</div></details>
+    <details class="deep qa"><summary>Q4. How do you reduce the cost of an LLM feature by 5–10×?</summary><div>Measure first: break tokens into system prompt, retrieved context, tool outputs, history and output, per feature and per tenant. Then: prompt caching for the stable prefix (cached input is ~10× cheaper); move anything non-interactive to batch APIs (~50% off); route easy requests to a smaller model with escalation; trim context (better retrieval, summarised history, truncated tool results); cap and shorten outputs; and for a stable high-volume task, distil or fine-tune a small model and self-host it. Combine with rate limits, per-tenant spend caps and anomaly alerts so a runaway agent loop can't blow the budget.</div></details>
+    <details class="deep qa"><summary>Q5. How would you roll out a new model version to production?</summary><div>Offline evals on a versioned test set covering quality, safety, format and cost; then shadow traffic to compare outputs, length, refusals, latency and cost with no user impact; then a canary at 1→10→25→50→100% with automatic rollback gates on p95 latency, error and refusal rate, cost per request, output-length distribution and user feedback; then an A/B test on the product metric if the change is meant to improve it. Pin the model snapshot ID and keep the old version deployable. Because outputs vary run to run, I'd first measure normal variance so I know what counts as a real regression.</div></details>
+    <details class="deep qa"><summary>Q6. Offline evals look better, but the A/B test shows no improvement. Why might that be?</summary><div>The eval set may not represent real traffic (distribution shift, missing hard or long-tail cases), the metric may not matter to users (the judge rewards things users don't care about, e.g. longer answers), the improvement may be too small to detect with the sample size (power), the change might help one segment and hurt another, or users adapt slowly (novelty effects). Check the eval set against production samples, slice results by segment, and check power before concluding.</div></details>
+    <details class="deep qa"><summary>Q7. What makes load testing an LLM API different from a normal web API?</summary><div>Responses stream and vary in length, so you measure TTFT, inter-token latency, tokens/s and goodput, not just request latency. Use realistic prompt and output length distributions: one repeated prompt makes the prefix cache hit 100% and hugely overstates capacity. Make sure the load generator isn't the bottleneck (client-side tokenization of streams under high concurrency). Run steady, ramp, spike and soak tests. Capacity is the highest load where p95 latency meets the SLO, after which latency climbs steeply as the KV cache fills and requests queue.</div></details>
+    <details class="deep qa"><summary>Q8. How do you handle PII and compliance when sending user data to an LLM provider?</summary><div>Minimise and redact PII before the call with consistent placeholders, and restore it afterwards if needed. Use enterprise terms with no training on our data and limited retention, and a region matching data-residency requirements. Check the vendor's certifications (SOC 2, HIPAA BAA for health data). Keep keys in a vault behind a gateway, keep audit logs (which are sensitive themselves), and support deletion requests. Under the EU AI Act, find the risk tier: high-risk uses like hiring or credit need risk management, logging, documentation and human oversight; chat assistants mostly need transparency.</div></details>
+    <details class="deep qa"><summary>Q9. Why do outputs differ between runs even at temperature 0, and why does it matter for operations?</summary><div>Floating-point addition isn't associative, and GPU kernels reduce in different orders depending on batch size and composition, so logits differ slightly and greedy decoding can take a different path. Provider-side model or infrastructure updates add more variation. Operationally: don't treat any single diff as a regression, measure run-to-run variance on the eval set, compare distributions of metrics, pin model versions, and log exact model and config per request for debugging.</div></details>
+  <div class="box papers"><span class="bt">Papers to read for this section</span><ul style="margin:4px 0"><li><a target="_blank" href="https://scholar.google.com/scholar?q=Efficient%20Memory%20Management%20for%20LLM%20Serving%20with%20PagedAttention">Efficient Memory Management for LLM Serving with PagedAttention</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=SGLang%3A%20Efficient%20Execution%20of%20Structured%20LM%20Programs">SGLang: Efficient Execution of Structured LM Programs</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=DistServe%3A%20Disaggregating%20Prefill%20and%20Decoding">DistServe: Disaggregating Prefill and Decoding</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Hidden%20Technical%20Debt%20in%20Machine%20Learning%20Systems">Hidden Technical Debt in Machine Learning Systems</a></li><li><a target="_blank" href="https://scholar.google.com/scholar?q=Improving%20the%20Sensitivity%20of%20Online%20Controlled%20Experiments%20by%20Utilizing%20Pre-Experiment%20Data%20%28CUPED%29">Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data (CUPED)</a></li></ul><span class="small">Full list with reasons in the <a href="#s-papers">reading list</a>.</span></div>
+  <div class="quiz"><span class="qt">Interview MCQs: LLMOps in production</span>
+    <div class="qblock nomath" data-ans="1"><div class="q">A GPU costs $3/hour and serves 1,500 tokens/s at 100% utilisation. At 30% average utilisation, roughly what is the cost per million tokens?</div>
+      <button class="opt">$0.56</button>
+      <button class="opt">$1.85</button>
+      <button class="opt">$0.19</button>
+      <button class="opt">$5.60</button>
+      <div class="expl">3 / (1500 × 3600 × 0.3) × 10⁶ ≈ $1.85. At full utilisation it would be ~$0.56: idle time is what makes self-hosting expensive.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">Which signal is the best basis for autoscaling an LLM inference service?</div>
+      <button class="opt">CPU utilisation</button>
+      <button class="opt">Average GPU utilisation</button>
+      <button class="opt">Queue depth / KV-cache usage against the latency SLO</button>
+      <button class="opt">Number of HTTP connections</button>
+      <div class="expl">LLM capacity is limited by KV memory and batch scheduling; queue depth, KV usage and TTFT show saturation directly.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Your load test sends the same 2K-token prompt 10,000 times. What is the main problem?</div>
+      <button class="opt">It tests too few users</button>
+      <button class="opt">The prefix cache hits almost every time, so prefill looks nearly free and capacity is overstated</button>
+      <button class="opt">Output lengths are too long</button>
+      <button class="opt">It causes cold starts</button>
+      <div class="expl">Sample prompts from a realistic distribution.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Shadow deployment is good at catching…</div>
+      <button class="opt">Whether users prefer the new model</button>
+      <button class="opt">Errors, cost, length and refusal changes, with no user impact</button>
+      <button class="opt">Long-term retention effects</button>
+      <button class="opt">Statistical significance of quality gains</button>
+      <div class="expl">Users never see shadow outputs, so it can't measure preference.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">Why is a decode-heavy edge deployment limited by memory bandwidth?</div>
+      <button class="opt">NPUs have too little compute</button>
+      <button class="opt">Every generated token reads all the weights once, so tokens/s ≲ bandwidth ÷ model size</button>
+      <button class="opt">Edge devices can't run attention</button>
+      <button class="opt">Quantization slows decoding</button>
+      <div class="expl">Example: 3.5 GB model at 60 GB/s → at most ~17 tokens/s.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">Which workload belongs on a batch API?</div>
+      <button class="opt">A voice assistant</button>
+      <button class="opt">Autocomplete in an IDE</button>
+      <button class="opt">Nightly classification of yesterday's support tickets</button>
+      <button class="opt">A customer-facing chat</button>
+      <div class="expl">Anything nobody is waiting for gets ~50% off on batch.</div></div>
+    <div class="qblock" data-ans="1"><div class="q">CUPED is used in A/B tests to…</div>
+      <button class="opt">Correct for multiple comparisons</button>
+      <button class="opt">Reduce variance using each user's pre-experiment behaviour, so tests need fewer users</button>
+      <button class="opt">Randomise by request</button>
+      <button class="opt">Stop tests early</button>
+      <div class="expl">Variance reduction; sequential testing handles early stopping.</div></div>
+    <div class="qblock" data-ans="2"><div class="q">Under the EU AI Act, an LLM that screens job applicants is most likely…</div>
+      <button class="opt">Minimal risk</button>
+      <button class="opt">Limited risk: transparency only</button>
+      <button class="opt">High risk: risk management, logging, documentation, human oversight</button>
+      <button class="opt">Prohibited</button>
+      <div class="expl">Employment decisions are listed as high-risk uses.</div></div>
+  </div>
+  </div>
+</section>
+
+<!-- ======================= 18. READING LIST ======================= -->
 <section class="stage" id="s-papers" data-stage="Go deeper · papers">
   <span class="stage-tag" style="background:#4338ca">Reading list</span>
-  <h2>17 · The papers to read (and how to read them for interviews)</h2>
-  <p>115 papers grouped by topic, in roughly the order of these notes. <b>★ = must-read</b> (47 papers): applied-scientist interviewers expect you to explain these in your own words, including the key equation, what problem they solved and their limitations. Links open a Google Scholar search for the title.</p>
+  <h2>18 · The papers to read (and how to read them for interviews)</h2>
+  <p>143 papers grouped by topic, in roughly the order of these notes. <b>★ = must-read</b> (53 papers): applied-scientist interviewers expect you to explain these in your own words, including the key equation, what problem they solved and their limitations. Links open a Google Scholar search for the title.</p>
   <div class="box key"><span class="bt">How to read a paper for an interview</span>
     <ol style="margin:4px 0">
       <li><b>Pass 1 (10 min)</b>: abstract, figures, conclusion. Write one sentence: “It solves X by doing Y, which gives Z”.</li>
@@ -3458,6 +3817,10 @@ response = client.responses.parse(model=model, input=input,
     <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=DeepSeekMoE">DeepSeekMoE</a></td><td>Dai et al., 2024</td><td>Fine-grained and shared experts.</td></tr>
     <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Mamba%3A%20Linear-Time%20Sequence%20Modeling%20with%20Selective%20State%20Spaces">Mamba: Linear-Time Sequence Modeling with Selective State Spaces</a></td><td>Gu &amp; Dao, 2023</td><td>Selective SSMs, the main alternative to attention.</td></tr>
     <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Jamba%3A%20A%20Hybrid%20Transformer-Mamba%20Language%20Model">Jamba: A Hybrid Transformer-Mamba Language Model</a></td><td>Lieber et al., 2024</td><td>Hybrid SSM + attention + MoE.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Differential%20Transformer">Differential Transformer</a></td><td>Ye et al., 2024</td><td>Attention as the difference of two softmaxes cancels attention noise.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Native%20Sparse%20Attention%3A%20Hardware-Aligned%20and%20Natively%20Trainable%20Sparse%20Attention">Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention</a></td><td>Yuan et al. (DeepSeek), 2025</td><td>Compressed + selected + sliding-window branches.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=BART%3A%20Denoising%20Sequence-to-Sequence%20Pre-training">BART: Denoising Sequence-to-Sequence Pre-training</a></td><td>Lewis et al., 2019</td><td>Encoder-decoder pretraining by reconstructing corrupted text.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Smarter%2C%20Better%2C%20Faster%2C%20Longer%3A%20A%20Modern%20Bidirectional%20Encoder%20%28ModernBERT%29">Smarter, Better, Faster, Longer: A Modern Bidirectional Encoder (ModernBERT)</a></td><td>Warner et al., 2024</td><td>Encoders rebuilt with modern components.</td></tr>
   </table>
   <h3 id="pp-open-model-technical-reports">Open-model technical reports</h3>
   <table class="papers">
@@ -3497,6 +3860,9 @@ response = client.responses.parse(model=model, input=input,
     <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=YaRN%3A%20Efficient%20Context%20Window%20Extension">YaRN: Efficient Context Window Extension</a></td><td>Peng et al., 2023</td><td>NTK-by-parts interpolation + attention temperature.</td></tr>
     <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Lost%20in%20the%20Middle%3A%20How%20Language%20Models%20Use%20Long%20Contexts">Lost in the Middle: How Language Models Use Long Contexts</a></td><td>Liu et al., 2023</td><td>Effective vs advertised context length.</td></tr>
     <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=RULER%3A%20What%27s%20the%20Real%20Context%20Size%20of%20Your%20Long-Context%20LMs%3F">RULER: What&#x27;s the Real Context Size of Your Long-Context LMs?</a></td><td>Hsieh et al., 2024</td><td>A better long-context benchmark.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Training%20Deep%20Nets%20with%20Sublinear%20Memory%20Cost">Training Deep Nets with Sublinear Memory Cost</a></td><td>Chen et al., 2016</td><td>Gradient checkpointing and the √L rule.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Reducing%20Activation%20Recomputation%20in%20Large%20Transformer%20Models">Reducing Activation Recomputation in Large Transformer Models</a></td><td>Korthikanti et al., 2022</td><td>Selective recomputation and sequence parallelism; the activation-memory formula.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Zero%20Bubble%20Pipeline%20Parallelism">Zero Bubble Pipeline Parallelism</a></td><td>Qi et al., 2023</td><td>Splitting backward to fill pipeline bubbles.</td></tr>
   </table>
   <h3 id="pp-fine-tuning-and-peft">Fine-tuning and PEFT</h3>
   <table class="papers">
@@ -3592,6 +3958,31 @@ response = client.responses.parse(model=model, input=input,
     <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=In-context%20Learning%20and%20Induction%20Heads">In-context Learning and Induction Heads</a></td><td>Olsson et al., 2022</td><td>The circuit behind in-context copying.</td></tr>
     <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Toy%20Models%20of%20Superposition">Toy Models of Superposition</a></td><td>Elhage et al., 2022</td><td>Why neurons are polysemantic.</td></tr>
     <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Scaling%20Monosemanticity">Scaling Monosemanticity</a></td><td>Templeton et al., 2024</td><td>Sparse autoencoders on a production model.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Risks%20from%20Learned%20Optimization%20in%20Advanced%20Machine%20Learning%20Systems">Risks from Learned Optimization in Advanced Machine Learning Systems</a></td><td>Hubinger et al., 2019</td><td>Mesa-optimization, inner alignment, deceptive alignment.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Sleeper%20Agents%3A%20Training%20Deceptive%20LLMs%20that%20Persist%20Through%20Safety%20Training">Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training</a></td><td>Hubinger et al., 2024</td><td>Backdoors survive SFT, RLHF and adversarial training.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Frontier%20Models%20are%20Capable%20of%20In-context%20Scheming">Frontier Models are Capable of In-context Scheming</a></td><td>Meinke et al. (Apollo), 2024</td><td>Agentic evaluations of scheming.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Alignment%20faking%20in%20large%20language%20models">Alignment faking in large language models</a></td><td>Greenblatt et al., 2024</td><td>Strategic compliance when the model believes it is being trained.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=AI%20Control%3A%20Improving%20Safety%20Despite%20Intentional%20Subversion">AI Control: Improving Safety Despite Intentional Subversion</a></td><td>Greenblatt et al., 2023</td><td>Trusted monitoring and other control protocols.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Weak-to-Strong%20Generalization">Weak-to-Strong Generalization</a></td><td>Burns et al., 2023</td><td>Can weak supervisors elicit strong models? PGR.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=The%20WMDP%20Benchmark%3A%20Measuring%20and%20Reducing%20Malicious%20Use%20With%20Unlearning">The WMDP Benchmark: Measuring and Reducing Malicious Use With Unlearning</a></td><td>Li et al., 2024</td><td>Hazardous-knowledge eval and RMU unlearning.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Llama%20Guard%3A%20LLM-based%20Input-Output%20Safeguard">Llama Guard: LLM-based Input-Output Safeguard</a></td><td>Inan et al., 2023</td><td>An LLM as a safety classifier.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=ArtPrompt%3A%20ASCII%20Art-based%20Jailbreak%20Attacks%20against%20Aligned%20LLMs">ArtPrompt: ASCII Art-based Jailbreak Attacks against Aligned LLMs</a></td><td>Jiang et al., 2024</td><td>Obfuscation jailbreaks.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Inherent%20Trade-Offs%20in%20the%20Fair%20Determination%20of%20Risk%20Scores">Inherent Trade-Offs in the Fair Determination of Risk Scores</a></td><td>Kleinberg et al., 2016</td><td>The fairness impossibility result.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Bias%20and%20Fairness%20in%20Large%20Language%20Models%3A%20A%20Survey">Bias and Fairness in Large Language Models: A Survey</a></td><td>Gallegos et al., 2023</td><td>Representational vs allocational harms and how to measure them.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Deep%20Learning%20with%20Differential%20Privacy">Deep Learning with Differential Privacy</a></td><td>Abadi et al., 2016</td><td>DP-SGD and the moments accountant.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Extracting%20Training%20Data%20from%20Large%20Language%20Models">Extracting Training Data from Large Language Models</a></td><td>Carlini et al., 2021</td><td>Memorisation and extraction attacks.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Model%20Cards%20for%20Model%20Reporting">Model Cards for Model Reporting</a></td><td>Mitchell et al., 2019</td><td>Standard model documentation.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Datasheets%20for%20Datasets">Datasheets for Datasets</a></td><td>Gebru et al., 2018</td><td>Standard dataset documentation.</td></tr>
+  </table>
+  <h3 id="pp-llmops">LLMOps and production</h3>
+  <table class="papers">
+    <tr><th></th><th>Paper</th><th>Authors, year</th><th>Why read it</th></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Hidden%20Technical%20Debt%20in%20Machine%20Learning%20Systems">Hidden Technical Debt in Machine Learning Systems</a></td><td>Sculley et al., 2015</td><td>Why the model is the small part of a production ML system.</td></tr>
+    <tr><td>★</td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Improving%20the%20Sensitivity%20of%20Online%20Controlled%20Experiments%20by%20Utilizing%20Pre-Experiment%20Data%20%28CUPED%29">Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data (CUPED)</a></td><td>Deng et al., 2013</td><td>Variance reduction for A/B tests.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Trustworthy%20Online%20Controlled%20Experiments">Trustworthy Online Controlled Experiments</a></td><td>Kohavi, Tang &amp; Xu, 2020</td><td>The standard book on A/B testing pitfalls.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Splitwise%3A%20Efficient%20Generative%20LLM%20Inference%20Using%20Phase%20Splitting">Splitwise: Efficient Generative LLM Inference Using Phase Splitting</a></td><td>Patel et al., 2024</td><td>Prefill/decode split across hardware types.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Mooncake%3A%20A%20KVCache-centric%20Disaggregated%20Architecture%20for%20LLM%20Serving">Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving</a></td><td>Qin et al., 2024</td><td>KV cache as a cluster-level resource; offloading and reuse.</td></tr>
+    <tr><td></td><td><a target="_blank" href="https://scholar.google.com/scholar?q=Llumnix%3A%20Dynamic%20Scheduling%20for%20Large%20Language%20Model%20Serving">Llumnix: Dynamic Scheduling for Large Language Model Serving</a></td><td>Sun et al., 2024</td><td>Live migration and load balancing across replicas.</td></tr>
   </table>
   <h3 id="pp-rag-tools-and-agents-details-in-your-rag-agents-notes">RAG, tools and agents (details in your RAG & agents notes)</h3>
   <table class="papers">
@@ -3602,10 +3993,10 @@ response = client.responses.parse(model=model, input=input,
   </table>
 </section>
 
-<!-- ======================= 18. CHEAT SHEET ======================= -->
+<!-- ======================= 19. CHEAT SHEET ======================= -->
 <section class="stage" id="s-sheet" data-stage="Review">
   <span class="stage-tag" style="background:var(--s0)">Review</span>
-  <h2>18 · Cheat sheet: every loss on one page</h2>
+  <h2>19 · Cheat sheet: every loss on one page</h2>
   <table>
     <tr><th>Stage</th><th>Loss / objective</th><th>One-line intuition</th></tr>
     <tr><td>Pretraining (decoder)</td><td>$-\frac1T\sum_t\log p_\theta(x_t\mid x_{&lt;t})$</td><td>Fine for being surprised by the next token</td></tr>
@@ -3643,6 +4034,12 @@ response = client.responses.parse(model=model, input=input,
     <tr><td>Omniscience score</td><td>correct − incorrect (abstain = 0); answer iff $p&gt;\tfrac12$</td><td>Wrong costs more than “I don't know”</td></tr>
     <tr><td>Elo</td><td>$E_A=\frac{1}{1+10^{(R_B-R_A)/400}}$, $R_A\leftarrow R_A+K(S_A-E_A)$</td><td>Wins count by how surprising they were</td></tr>
     <tr><td>Top-p / temperature</td><td>smallest set with $\sum p\ge p_0$; $P_\tau\propto e^{s/\tau}$</td><td>Cut the tail adaptively; sharpen or flatten</td></tr>
+    <tr><td>Activation checkpointing</td><td>full: +1 forward ≈ +33% compute; checkpoints every $\sqrt L$ layers → memory $O(\sqrt L)$</td><td>Trade compute for memory; selective recompute targets the $n^2$ attention terms</td></tr>
+    <tr><td>Self-host cost</td><td>$\frac{\text{GPU \$/h}}{\text{tokens/s}\cdot3600\cdot\text{util}}\times10^6$ per M tokens</td><td>Idle GPUs are what make self-hosting expensive</td></tr>
+    <tr><td>Edge decode ceiling</td><td>tokens/s $\lesssim$ bandwidth ÷ model bytes</td><td>3.5 GB at 60 GB/s ≈ 17 tok/s</td></tr>
+    <tr><td>Reward over-optimisation</td><td>$R_\text{gold}(d)=d(\alpha-\beta\ln d)$, $d=\sqrt{\text{KL}}$</td><td>Proxy rises, true reward peaks then falls</td></tr>
+    <tr><td>Weak-to-strong PGR</td><td>$\frac{\text{W2S}-\text{weak}}{\text{ceiling}-\text{weak}}$</td><td>How much of the gap weak supervision recovers</td></tr>
+    <tr><td>DP-SGD</td><td>clip each $g_i$ to norm $C$; $\tilde g=\frac1B(\sum_i \bar g_i+\mathcal N(0,\sigma^2C^2))$</td><td>Bounded influence + noise = $(\varepsilon,\delta)$ guarantee</td></tr>
   </table>
   <div class="quiz"><span class="qt">Final exam: put it all together</span>
     <div class="qblock" data-ans="3"><div class="q">Which order is correct for a modern LLM?</div>

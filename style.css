@@ -172,3 +172,4 @@ details.qa>div{line-height:1.6}
 table.papers td:first-child{color:#d97706;font-weight:700;text-align:center;width:18px}
 .widget{overflow-x:auto}
 td code{overflow-wrap:anywhere}
+@media (max-width:760px){main table{display:block;overflow-x:auto}}

@@ -641,7 +641,7 @@ function initOPD() {
 function redrawAll() { $$(".widget").forEach(w => w._redraw && w._redraw()); }
 
 function renderMath() {
-  if (window.renderMathInElement) renderMathInElement(document.body, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], throwOnError: false });
+  if (window.renderMathInElement) renderMathInElement(document.body, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], ignoredClasses: ["out", "nomath"], throwOnError: false });
 }
 
 window.addEventListener("DOMContentLoaded", () => {
@@ -1456,4 +1456,128 @@ function initWM() {
 
 window.addEventListener("DOMContentLoaded", () => {
   [initAttn, initParams, initMoE, initLR, initBatch, initQuant, initCalib, initWM].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
+});
+
+/* ================= Checkpointing, LLMOps, alignment and fairness widgets ================= */
+const Phi = x => { const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2), y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x / 2); return 0.5 * (1 + (x >= 0 ? y : -y)); };
+const gib = b => (b / 2 ** 30).toFixed(1) + " GiB";
+
+/* ---------- activation checkpointing ---------- */
+function initCkpt() {
+  const w = $("#w-ckpt"); if (!w) return;
+  const upd = () => {
+    const L = +$(".L", w).value, k = Math.min(+$(".k", w).value, L), s = 2 ** +$(".n", w).value, sel = $(".sel", w).checked, h = 4096, a = 32;
+    $(".Lv", w).textContent = L; $(".kv", w).textContent = k; $(".nv", w).textContent = s.toLocaleString();
+    const lin = 34 * s * h, att = 5 * a * s * s, per = lin + att, inp = 2 * s * h;   // bytes per layer, batch 1 (Korthikanti et al.)
+    const none = L * per, full = Math.ceil(L / k) * inp + k * per, rk = Math.max(1, Math.round(Math.sqrt(L))), sq = Math.ceil(L / rk) * inp + rk * per, selm = L * lin;
+    const fwd = 24 * s * h * h + 4 * s * s * h, ovFull = (1 - (k >= L ? 1 : 0)) / 3, ovSel = 4 * s * s * h / (3 * fwd);
+    const rows = [["no checkpointing", none, 0, "#9ca3af"], [`checkpoint every ${k} layers`, full, ovFull, "#2563eb"], [`√L rule (every ${rk})`, sq, ovFull, "#7c3aed"], ["selective (recompute attention only)", selm, ovSel, "#059669"]];
+    const mx = Math.max(...rows.map(r => r[1]));
+    $(".bars", w).innerHTML = rows.map(([n, m, o, c]) => `<div style="font-family:var(--mono);font-size:13px"><span style="display:inline-block;width:280px">${n}</span>${hbar(m / mx, c, 260)} ${gib(m)} · +${(100 * o).toFixed(0)}% compute</div>`).join("");
+    $(".out", w).textContent = `Per layer (hidden 4096, 32 heads, batch 1, BF16): linear parts ${gib(lin)}, attention scores ${gib(att)}.\n` +
+      `${att > lin ? "At this length the n² attention term dominates, so selective recomputation saves most of the memory for little compute." : "At this length the linear term dominates; selective recomputation saves little, full checkpointing saves more."}\n` +
+      (sel ? `Selective: ${gib(selm)} vs ${gib(none)} without checkpointing, for about +${(100 * ovSel).toFixed(1)}% compute.` : `Every ${k} layers: ${gib(full)} (${(100 * full / none).toFixed(0)}% of the original) for about +33% compute.`);
+  };
+  [".L", ".k", ".n", ".sel"].forEach(x => $(x, w).oninput = upd); upd();
+}
+
+/* ---------- API vs self-host break-even ---------- */
+function initBreakeven() {
+  const w = $("#w-breakeven"); if (!w) return;
+  const c = $("canvas", w);
+  const cost = (Md, api, gpu, tps, ming, eng) => {
+    const apiC = Md * 30 * api, peak = Md * 1e6 / 86400 * 3, G = Math.max(ming, Math.ceil(peak / tps));
+    return { apiC, G, selfC: G * gpu * 730 + eng, util: Md * 1e6 / 86400 / (G * tps) };
+  };
+  const draw = () => {
+    const Md = 10 ** +$(".tok", w).value, api = +$(".api", w).value, gpu = +$(".gpu", w).value, tps = +$(".tps", w).value, ming = +$(".ming", w).value, eng = +$(".eng", w).value;
+    $(".tokv", w).textContent = Md >= 1000 ? (Md / 1000).toFixed(1) + "B" : Md.toFixed(Md < 10 ? 1 : 0) + "M"; $(".apiv", w).textContent = "$" + api.toFixed(1); $(".gpuv", w).textContent = "$" + gpu; $(".tpsv", w).textContent = tps; $(".mingv", w).textContent = ming; $(".engv", w).textContent = "$" + eng.toLocaleString();
+    const x = cv(c), L = 70, B = 30, Wd = c.width - L - 20, Ht = c.height - B - 20, xs = v => L + v / 4 * Wd;
+    const pts = []; for (let i = 0; i <= 200; i++) { const lv = i / 50, r = cost(10 ** lv, api, gpu, tps, ming, eng); pts.push([lv, r.apiC, r.selfC]); }
+    const ymax = Math.log10(Math.max(...pts.map(p => Math.max(p[1], p[2])))), ymin = Math.log10(Math.max(10, Math.min(...pts.map(p => Math.min(p[1], p[2])))));
+    const ys = v => 15 + Ht * (1 - (Math.log10(Math.max(v, 10)) - ymin) / (ymax - ymin));
+    x.strokeStyle = line(); x.fillStyle = mut(); x.font = "12px sans-serif";
+    for (let e = Math.ceil(ymin); e <= ymax; e++) { const y = ys(10 ** e); x.beginPath(); x.moveTo(L, y); x.lineTo(L + Wd, y); x.stroke(); x.fillText("$" + (10 ** e >= 1e6 ? 10 ** (e - 6) + "M" : 10 ** e >= 1e3 ? 10 ** (e - 3) + "K" : 10 ** e), 6, y + 4); }
+    ["1M", "10M", "100M", "1B", "10B"].forEach((t, i) => x.fillText(t, xs(i) - 10, c.height - 10)); x.fillText("x: tokens/day · y: cost per month (log scales)", L + Wd - 260, 12);
+    [[1, "#2563eb", "API"], [2, "#d97706", "self-hosted"]].forEach(([j, col, n], q) => { x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(xs(p[0]), ys(p[j])) : x.moveTo(xs(p[0]), ys(p[j]))); x.stroke(); x.fillStyle = col; x.fillText(n, L + 10, 30 + q * 16); }); x.lineWidth = 1;
+    const lv = Math.log10(Md); x.strokeStyle = ink(); x.setLineDash([4, 4]); x.beginPath(); x.moveTo(xs(lv), 15); x.lineTo(xs(lv), 15 + Ht); x.stroke(); x.setLineDash([]);
+    const r = cost(Md, api, gpu, tps, ming, eng), be = pts.find(p => p[2] < p[1]);
+    $(".out", w).textContent = `API: $${Math.round(r.apiC).toLocaleString()}/month.  Self-hosted: ${r.G} GPU(s) sized for 3× average traffic at peak = $${Math.round(r.selfC).toLocaleString()}/month (average GPU utilisation ${(100 * r.util).toFixed(0)}%).\n` +
+      (r.selfC < r.apiC ? `Self-hosting is ${(r.apiC / r.selfC).toFixed(1)}× cheaper here.` : `The API is ${(r.selfC / r.apiC).toFixed(1)}× cheaper here.`) + (be ? ` Break-even ≈ ${(10 ** be[0]).toFixed(0)}M tokens/day with these settings.` : " Self-hosting never breaks even in this range.") +
+      `\nCheap open models behind an API (low $/M) push break-even far out; expensive frontier APIs or very high steady volume pull it in.`;
+  };
+  [".tok", ".api", ".gpu", ".tps", ".ming", ".eng"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- load test ---------- */
+function initLoad() {
+  const w = $("#w-load"); if (!w) return;
+  const c = $("canvas", w);
+  const sim = (n, cap, out, uni) => {
+    const B = Math.min(n, cap), step = 0.012 + 0.00012 * B, thr = B / step;
+    const pre = (uni ? 0.012 : 0.09) * (1 + B / cap), wait = n > cap ? (n - cap) / cap * out * step : 0;
+    return { thr, ttft: 1.6 * (pre + wait) * 1000, tpot: step * 1000 };
+  };
+  const draw = () => {
+    const cap = +$(".cap", w).value, slo = +$(".slo", w).value, out = +$(".out_t", w).value, uni = $(".uni", w).checked;
+    $(".capv", w).textContent = cap; $(".slov", w).textContent = slo; $(".out_tv", w).textContent = out;
+    const N = 512, x = cv(c), L = 55, R = 60, B = 30, Wd = c.width - L - R, Ht = c.height - B - 20;
+    const data = []; for (let n = 1; n <= N; n++) data.push([n, sim(n, cap, out, uni)]);
+    const tmax = Math.max(...data.map(d => d[1].thr)) * 1.1, lmax = Math.max(slo * 2.5, 500);
+    const xs = n => L + (n - 1) / (N - 1) * Wd, yT = v => 15 + Ht * (1 - v / tmax), yL = v => 15 + Ht * (1 - Math.min(v, lmax) / lmax);
+    x.strokeStyle = line(); x.strokeRect(L, 15, Wd, Ht); x.fillStyle = mut(); x.font = "12px sans-serif";
+    x.fillText("concurrent users →", L + Wd / 2 - 50, c.height - 8); [1, 128, 256, 384, 512].forEach(n => x.fillText(n, xs(n) - 8, c.height - 18 + 12 - 12));
+    x.fillStyle = "#2563eb"; x.fillText("tokens/s", 4, 12); x.fillStyle = "#dc2626"; x.fillText("p95 TTFT", c.width - R + 6, 12);
+    x.setLineDash([5, 4]); x.strokeStyle = "#dc2626"; x.beginPath(); x.moveTo(L, yL(slo)); x.lineTo(L + Wd, yL(slo)); x.stroke(); x.setLineDash([]); x.fillStyle = "#dc2626"; x.fillText("SLO", L + Wd + 4, yL(slo) + 4);
+    [["thr", "#2563eb", yT], ["ttft", "#dc2626", yL]].forEach(([k, col, f]) => { x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath(); data.forEach(([n, r], i) => i ? x.lineTo(xs(n), f(r[k])) : x.moveTo(xs(n), f(r[k]))); x.stroke(); }); x.lineWidth = 1;
+    x.strokeStyle = mut(); x.setLineDash([2, 3]); x.beginPath(); x.moveTo(xs(cap), 15); x.lineTo(xs(cap), 15 + Ht); x.stroke(); x.setLineDash([]); x.fillStyle = mut(); x.fillText("KV full", xs(cap) + 3, 28);
+    let ok = 0; data.forEach(([n, r]) => { if (r.ttft <= slo) ok = n; });
+    const r = sim(Math.max(ok, 1), cap, out, uni), rc = sim(cap, cap, out, uni);
+    $(".out", w).textContent = `Throughput rises until ${cap} concurrent sequences fill the KV cache (≈ ${Math.round(rc.thr).toLocaleString()} tokens/s), then stays flat while requests queue and TTFT climbs.\n` +
+      (ok ? `Highest load meeting the ${slo} ms p95 TTFT SLO: ${ok} users, ${Math.round(r.thr).toLocaleString()} tokens/s. That is your goodput-based capacity.` : `Even one user misses the ${slo} ms SLO.`) +
+      (uni ? "\n⚠ Same prompt every time: prefill is almost free because the prefix cache always hits. Real traffic won't look this good." : "");
+  };
+  [".cap", ".slo", ".out_t", ".uni"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- reward over-optimisation (Gao et al.) ---------- */
+function initGoodhart() {
+  const w = $("#w-goodhart"); if (!w) return;
+  const c = $("canvas", w);
+  const draw = () => {
+    const d = +$(".d", w).value, rm = +$(".rm", w).value; $(".dv", w).textContent = d.toFixed(1);
+    const a = 1, b = 0.45 / rm, gold = v => v <= 0 ? 0 : v * (a - b * Math.log(v)), proxy = v => 0.9 * v, dstar = Math.exp(a / b - 1);
+    const x = cv(c), L = 45, B = 28, Wd = c.width - L - 150, Ht = c.height - B - 15, ymax = 9, ymin = -4;
+    const xs = v => L + v / 10 * Wd, ys = v => 15 + Ht * (ymax - v) / (ymax - ymin);
+    x.strokeStyle = line(); x.beginPath(); x.moveTo(L, ys(0)); x.lineTo(L + Wd, ys(0)); x.stroke(); x.fillStyle = mut(); x.font = "12px sans-serif"; x.fillText("√KL from the starting policy →", L + Wd / 2 - 80, c.height - 6); x.fillText("reward", 2, 14);
+    [["proxy reward (what the optimiser sees)", "#2563eb", proxy], ["true / gold reward", "#059669", gold]].forEach(([n, col, f], k) => { x.strokeStyle = col; x.lineWidth = 2.5; x.beginPath(); for (let i = 0; i <= 200; i++) { const v = i / 20, y = Math.max(ymin, Math.min(ymax, f(v))); i ? x.lineTo(xs(v), ys(y)) : x.moveTo(xs(v), ys(y)); } x.stroke(); x.fillStyle = col; x.fillText(n.split(" (")[0], L + Wd + 10, 30 + k * 18); });
+    x.lineWidth = 1; if (dstar <= 10) { x.setLineDash([4, 4]); x.strokeStyle = "#059669"; x.beginPath(); x.moveTo(xs(dstar), 15); x.lineTo(xs(dstar), 15 + Ht); x.stroke(); x.setLineDash([]); }
+    x.fillStyle = ink(); x.beginPath(); x.arc(xs(d), ys(Math.max(ymin, gold(d))), 5, 0, 7); x.fill(); x.beginPath(); x.arc(xs(d), ys(Math.min(ymax, proxy(d))), 5, 0, 7); x.fill();
+    $(".out", w).textContent = `Gold reward R(d) = d(α − β·ln d), the RL form fitted by Gao et al.; the proxy keeps rising.\nAt d = ${d.toFixed(1)}: proxy ${proxy(d).toFixed(2)}, gold ${gold(d).toFixed(2)}. Gold peaks at d ≈ ${dstar.toFixed(1)}${dstar > 10 ? " (off the chart: a larger reward model is harder to exploit)" : ""}. ` +
+      (d > dstar ? "You are past the peak: more optimisation now makes the model worse while the proxy says it's better." : "Still improving the true objective.");
+  };
+  [".d", ".rm"].forEach(s => $(s, w).oninput = draw); w._redraw = draw; draw();
+}
+
+/* ---------- fairness metrics ---------- */
+function initFair() {
+  const w = $("#w-fair"); if (!w) return;
+  const mp = 0.65, mn = 0.38, sd = 0.14;
+  const m = (br, t) => { const tpr = 1 - Phi((t - mp) / sd), fpr = 1 - Phi((t - mn) / sd), app = br * tpr + (1 - br) * fpr; return { tpr, fpr, app, ppv: app ? br * tpr / app : 0 }; };
+  const upd = () => {
+    const ba = +$(".ba", w).value, bb = +$(".bb", w).value, ta = +$(".ta", w).value, tb = +$(".tb", w).value;
+    $(".bav", w).textContent = ba.toFixed(2); $(".bbv", w).textContent = bb.toFixed(2); $(".tav", w).textContent = ta.toFixed(2); $(".tbv", w).textContent = tb.toFixed(2);
+    const A = m(ba, ta), Bm = m(bb, tb);
+    const rows = [["approval rate (demographic parity)", "app"], ["true-positive rate (equal opportunity)", "tpr"], ["false-positive rate (equalized odds)", "fpr"], ["precision of approvals (predictive parity)", "ppv"]];
+    $(".bars", w).innerHTML = rows.map(([n, k]) => { const gap = Math.abs(A[k] - Bm[k]); return `<div style="margin:6px 0"><div class="small">${n}: gap ${(100 * gap).toFixed(1)} pts ${gap < 0.02 ? "✓ equal" : ""}</div><div style="font-family:var(--mono);font-size:12px">A ${hbar(A[k], "#2563eb", 300)} ${(100 * A[k]).toFixed(0)}%</div><div style="font-family:var(--mono);font-size:12px">B ${hbar(Bm[k], "#d97706", 300)} ${(100 * Bm[k]).toFixed(0)}%</div></div>`; }).join("");
+    $(".out", w).textContent = `The score means the same thing in both groups (same score distributions for qualified and unqualified people); only the share of qualified people differs.\n` +
+      (Math.abs(ba - bb) > 0.01 ? "With different base rates, try the buttons: equalising TPR leaves approval rates and precision unequal, equalising approval rates breaks TPR. No threshold choice makes all four equal (unless the classifier is perfect)." : "With equal base rates, equal thresholds make every metric equal: the conflict only appears when base rates differ.");
+  };
+  $(".eqo", w).onclick = () => { $(".tb", w).value = $(".ta", w).value; upd(); };
+  $(".dp", w).onclick = () => { const ba = +$(".ba", w).value, bb = +$(".bb", w).value, target = m(ba, +$(".ta", w).value).app; let lo = 0.05, hi = 0.95; for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (m(bb, mid).app > target) lo = mid; else hi = mid; } $(".tb", w).value = ((lo + hi) / 2).toFixed(2); upd(); };
+  [".ba", ".bb", ".ta", ".tb"].forEach(s => $(s, w).oninput = upd); upd();
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  [initCkpt, initBreakeven, initLoad, initGoodhart, initFair].forEach(f => { try { f(); } catch (e) { console.error(f.name, e); } });
 });
